@@ -732,27 +732,8 @@ impl Analyzer {
             Expr::FfiModule { .. } => Ok((Ffi, BTreeSet::new(), BTreeMap::new())),
             Expr::AsyncModule { .. } => Ok((Async, BTreeSet::new(), BTreeMap::new())),
             Expr::Field { obj, .. } => {
-                let (ty, sites, lineage) = self.infer_expr(rec, obj)?;
-                match &ty {
-                    Tbl(inner) if matches!(**inner, Conflict) => {
-                        crate::alm_dbgln!("[field] dot read on Tbl(Conflict) sites={:?}", sites);
-                        Ok((Conflict, sites, lineage))
-                    }
-                    Tbl(inner) if matches!(**inner, Tbl(_)) => {
-                        self.infer_cell_read(rec, expr, obj, (ty, sites, lineage), None)
-                    }
-                    Tbl(inner) => Ok(((**inner).clone(), sites, lineage)),
-                    _ => {
-                        crate::alm_dbgln!(
-                            "[field] dot access on non-table ty={:?} sites={:?}",
-                            ty,
-                            sites
-                        );
-                        Err(ShapeError(Diagnostic::scope(
-                            "dot access needs a record or the ffi surface",
-                        )))
-                    }
-                }
+                let base = self.infer_expr(rec, obj)?;
+                self.infer_cell_read(rec, expr, obj, base, None)
             }
             Expr::Function { .. } => Ok((Pending, BTreeSet::new(), BTreeMap::new())),
             Expr::Call { callee, args, .. } => {
