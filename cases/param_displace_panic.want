@@ -17,11 +17,13 @@
 # refuses otherwise; the refusal itself is judged in the interleave
 # pass, after the keep planning has converged.
 #
-# Default-lane facts. The displacement is handled: the program
-# compiles, runs, prints 1, and the exe lane's leak oracle passes. The
-# Luas still fail on the source (a nil index), so they cannot arbitrate
-# (pair-none on every lane, no split pin applies).
+# Full arbitration under shift routing: the Luas run the shift-up and
+# print 1 — the keep's correctness (the row survives the call and
+# prints its own content) is Lua-checked on every lane, and exe: agree
+# re-derives the default lane every run. The old pair-none hole (the
+# printed value checked by nothing but alm's own frozen pin) is closed.
 alm: accept
-exe: out /1/
-lua54: fails /attempt to index a nil value %(local 'r'%)/
-luajit: fails /attempt to index local 'r' %(a nil value%)/
+exe: agree
+pair: agree
+lua54: out /1/
+luajit: out /1/

@@ -18,11 +18,12 @@
 # detached marking would leak it — measured at 9c403a4 on the param
 # route: accept, prints 1, one allocation leaked at exit).
 # The yield predicate is fn_keeps_displace, exactly as for params.
-# Default-lane facts: the program compiles, runs, prints 1, and the
-# exe lane's leak oracle passes. The Luas still fail on the source (a
-# nil index), so they cannot arbitrate (pair-none on every lane, no
-# split pin applies).
+#
+# Full arbitration under shift routing: the Luas run the shift-up and
+# print 1 — the upvalue keep's correctness is Lua-checked on every
+# lane; exe: agree re-derives the default lane every run.
 alm: accept
-exe: out /1/
-lua54: fails /attempt to index a nil value %(local 'r'%)/
-luajit: fails /attempt to index local 'r' %(a nil value%)/
+exe: agree
+pair: agree
+lua54: out /1/
+luajit: out /1/

@@ -27,6 +27,18 @@
 -- target/release/libalm_rt.a, is a config error naming
 -- cargo build --release --workspace.
 --
+-- Shift routing: cases are canonical base-0 programs — the default
+-- lane and every lane without --index-base=1 run the file verbatim.
+-- test.lua materializes the base-1 spelling (bracket integer literals
+-- [k] -> [k+1]; strings, comments, computed indices, negative keys
+-- and for headers never move; a trailing `--@` comment holds its
+-- line's keys base-exact) and feeds it to lua5.4, luajit and every
+-- --index-base=1 lane, so those arbitrate byte-identical programs.
+-- The transform sits on the arbitrated side, never the pinned side:
+-- a mis-shift shows up as base-0 lanes disagreeing with the Luas —
+-- split:?, red. `shift: off` runs the verbatim file everywhere
+-- (dialect cases: position-encoding output, sparse-key probes).
+--
 -- The matrix: every case runs on every surface — 32 toggle
 -- combinations (the five independent flags) plus the two compat
 -- presets = 34 lanes. A .want may trim: `matrix: minimal` = default +
@@ -41,13 +53,22 @@
 --   split: <divergence id from the catalog>
 --   stable: refuse | agree      (matrix law: holds on every lane)
 --   matrix: full | minimal | off
+--   shift: on | off             (default on; off = every lane verbatim)
+--   oracle: lua-fails           (declared when both Luas fail the source)
 -- alm/exe/split are judged on the default lane; stable on all lanes.
+-- A split is green only where the .want pins its catalog id AND the
+-- excused lane's stdout matches the default lane's — an unpinned
+-- mismatch is split:?, red, on every lane. One surviving interpreter
+-- arbitrates too (verdict agree-one, tallied apart); pair-none — both
+-- Luas failing the source — needs `oracle: lua-fails` declared.
 --
 -- Usage:
 --   lua test.lua                 gate: every case, its full matrix
 --   lua test.lua <substr>        only cases whose name contains substr
 --   lua test.lua --lanes=check   compile lane only (no builds, no runs)
 --   lua test.lua --freeze NAME   observe NAME, write cases/NAME.want
+--                                (add --no-shift to freeze unshifted)
+--   lua test.lua --shift <substr>  print the base-1 materializations
 --   lua test.lua --list          list cases and their matrix settings
 --
 -- Exit codes: 0 green · 1 red · 2 config error.
@@ -222,14 +243,166 @@ local function interp(bin, src)
   return { kind = "ran", out = r.out }
 end
 
+-- ---------------------------------------------------------------- shift
+-- shift_up — the base-1 materialization of a canonical base-0 source.
+-- Bracket decimal integers [k] become [k+1]: a sequence slot travels
+-- with the base. Everything else is program data and never moves —
+-- computed indices (a[i], a[i + 1]), constructor value positions,
+-- numeric for headers, #, and negative keys ([-1] is a sparse
+-- identity, not a slot). Strings (short and long), long comments and
+-- line comments are never rewritten; constructor table keys
+-- ({ [0] = x }) are brackets like any other and shift.
+-- A trailing `--@` line comment holds its line's bracket integers
+-- verbatim: base-exact keys — sparse keys, explicit a[0] stores. A
+-- hold on a line with no bracket integer is a config error (typo).
+-- The matrix cross-checks the transform by construction: a mis-shift
+-- changes the base-1 spellings, the Luas arbitrate those bytes, and
+-- the base-0 lanes then disagree with the consensus — split:? red.
+
+local function shift_up(src, name)
+  local n = #src
+  local i, line = 1, 1
+  local tokens, skip, holds = {}, {}, {}
+  while i <= n do
+    local c = src:sub(i, i)
+    if c == "\n" then
+      line, i = line + 1, i + 1
+    elseif c == "-" and src:sub(i, i + 1) == "--" then
+      local opener = src:match("^--%[=*%[", i)
+      if opener then
+        local closer = "]" .. string.rep("=", #opener - 4) .. "]"
+        local e = src:find(closer, i + #opener, true)
+        local to = e and (e + #closer - 1) or n
+        for j = i, to do
+          if src:sub(j, j) == "\n" then line = line + 1 end
+        end
+        skip[#skip + 1] = { i, to }
+        i = to + 1
+      else
+        local e = src:find("\n", i, true) or (n + 1)
+        if (src:sub(i + 2, e - 1):gsub("%s+", "")) == "@" then holds[line] = true end
+        skip[#skip + 1] = { i, e - 1 }
+        i = e
+      end
+    elseif c == '"' or c == "'" then
+      local from, q = i, c
+      i = i + 1
+      while true do
+        local d = src:sub(i, i)
+        if d == "" then die(name .. ": unterminated string at line " .. line) end
+        if d == "\\" then
+          i = i + 2
+          if src:sub(i - 1, i - 1) == "\n" then line = line + 1 end
+        elseif d == q then
+          i = i + 1
+          break
+        elseif d == "\n" then
+          die(name .. ": unterminated string at line " .. line)
+        else
+          i = i + 1
+        end
+      end
+      skip[#skip + 1] = { from, i - 1 }
+    elseif c == "[" then
+      local opener = src:match("^%[=*%[", i)
+      if opener then
+        local closer = "]" .. string.rep("=", #opener - 2) .. "]"
+        local e = src:find(closer, i + #opener, true)
+        local to = e and (e + #closer - 1) or n
+        for j = i, to do
+          if src:sub(j, j) == "\n" then line = line + 1 end
+        end
+        skip[#skip + 1] = { i, to }
+        i = to + 1
+      else
+        local ws1, digits, ws2 = src:match("^%[(%s*)(%d+)(%s*)%]", i)
+        if digits then
+          local full = "[" .. ws1 .. digits .. ws2 .. "]"
+          tokens[#tokens + 1] = {
+            from = i, to = i + #full - 1, line = line,
+            repl = "[" .. ws1 .. tostring(tonumber(digits) + 1) .. ws2 .. "]",
+          }
+          i = i + #full
+        else
+          i = i + 1
+        end
+      end
+    else
+      i = i + 1
+    end
+  end
+  local tokline = {}
+  for _, t in ipairs(tokens) do tokline[t.line] = true end
+  for ln in pairs(holds) do
+    if not tokline[ln] then
+      die(name .. ": hold marker (--@) on line " .. ln .. " names no bracket integer")
+    end
+  end
+  local out, cur = {}, 1
+  for _, t in ipairs(tokens) do
+    if holds[t.line] then
+      out[#out + 1] = src:sub(cur, t.to)
+    else
+      out[#out + 1] = src:sub(cur, t.from - 1)
+      out[#out + 1] = t.repl
+    end
+    cur = t.to + 1
+  end
+  out[#out + 1] = src:sub(cur)
+  return table.concat(out)
+end
+
+local function write_shifted(src, name)
+  local f = io.open(src, "r")
+  if not f then die("cannot read " .. src) end
+  local text = f:read("*a")
+  f:close()
+  local path = SCRATCH .. "/" .. name .. ".s1.lua"
+  local g = assert(io.open(path, "w"))
+  g:write(shift_up(text, name))
+  g:close()
+  return path
+end
+
+-- the rewriter guards itself before anything runs: a broken shift
+-- must fail loud here, not as a mysterious matrix-wide red
+do
+  local cases = {
+    { "local r = a[0]\nprint(r[0])\n", "local r = a[1]\nprint(r[1])\n" },
+    { 'print("a[0] and [9]")\n', 'print("a[0] and [9]")\n' },
+    { "local s = 't[1] .. [2]'\nlocal x = a[0]\n",
+      "local s = 't[1] .. [2]'\nlocal x = a[1]\n" },
+    { "--[[ a[0] stays ]]\nlocal x = a[0]\n", "--[[ a[0] stays ]]\nlocal x = a[1]\n" },
+    { "-- a[0] noted\nlocal x = a[0]\n", "-- a[0] noted\nlocal x = a[1]\n" },
+    { "local s = [[x[0] kept]]\nlocal x = a[0]\n",
+      "local s = [[x[0] kept]]\nlocal x = a[1]\n" },
+    { "local r = a[0] --@\nlocal x = t[-1]\n", "local r = a[0] --@\nlocal x = t[-1]\n" },
+    { "local t = { [0] = 5 }\n", "local t = { [1] = 5 }\n" },
+    { "local x = a[i] + a[i + 1] + a[0x2]\n",
+      "local x = a[i] + a[i + 1] + a[0x2]\n" },
+    { "local x = a[ 3 ]\n", "local x = a[ 4 ]\n" },
+    { "local x = t.x[0]\n", "local x = t.x[1]\n" },
+  }
+  for _, c in ipairs(cases) do
+    local got = shift_up(c[1], "shift self-test")
+    if got ~= c[2] then
+      die("shift self-test failed:\n-- in --\n" .. c[1] .. "-- out --\n" .. got
+        .. "-- want --\n" .. c[2])
+    end
+  end
+end
+
 -- ---------------------------------------------------------------- catalog
--- The lawful splits. An exe-vs-Lua disagreement is green only when an
--- entry here names its law — an unnamed split is a finding, red until
--- the lead rules. `closes` names the surface setting whose presence in
--- a lane closes the divergence (the split applies to lanes lacking it);
--- an entry without `closes` applies everywhere. The specific law wins
--- over the general one for display, but a .want may pin any applicable
--- id — naming a split is the lead's call, never the rig's.
+-- The lawful splits. A split verdict is green only where the case's
+-- .want pins the law's id (the lead's per-case grant, never a rig
+-- blanket) AND the pinned id applies to that lane AND the excused
+-- lane's stdout matches the default lane's — a catalogued split cannot
+-- excuse a different wrong answer on a sibling lane. An unpinned
+-- mismatch is split:?, red. `closes` names the surface setting(s)
+-- whose presence in a lane closes the divergence (the law applies to
+-- lanes lacking all of them); an entry without `closes` applies
+-- everywhere. A pinned id that no lane ever needs stays idle — that
+-- is the point: the law is on record, the pardon is hand-granted.
 
 local CATALOG = {
   { id = "base0-rows",
@@ -240,41 +413,60 @@ local CATALOG = {
   { id = "for-limit-exclusive",
     law = "the numeric for-limit excludes the limit; Lua runs it inclusive",
     closes = "--for-limit=inclusive" },
+  { id = "len-reserve-base0",
+    law = "under reserve with base-0 rows, # renders the reserved span "
+      .. "(the stored literal key counts); Lua's border runs the contiguous prefix",
+    closes = "--len=run --index-base=1" },
 }
 
 for _, e in ipairs(CATALOG) do
-  if type(e.id) ~= "string" or type(e.law) ~= "string"
-      or (e.closes ~= nil and (type(e.closes) ~= "string"
-        or not e.closes:match("^%-%-%S+="))) then
+  if type(e.id) ~= "string" or type(e.law) ~= "string" then
     die("catalog entry '" .. tostring(e.id) .. "' is malformed")
+  end
+  if e.closes then
+    for tok in e.closes:gmatch("%S+") do
+      if not tok:match("^%-%-%S+=") then
+        die("catalog entry '" .. e.id .. "': bad closes token '" .. tok .. "'")
+      end
+    end
   end
 end
 
--- Every entry whose closing setting is absent from the lane's surface
--- applies to it; unconditional entries apply everywhere. The specific
--- law wins over the general one for display, but a .want may pin any
--- applicable id — naming the split is the lead's call.
+local function setting_present(surface, setting)
+  for _, f in ipairs(surface) do
+    if f == setting then return true end
+  end
+  return false
+end
+
+local function closes_hit(entry, surface)
+  if not entry.closes then return false end
+  for tok in entry.closes:gmatch("%S+") do
+    if setting_present(surface, tok) then return true end
+  end
+  return false
+end
+
+-- Every entry whose closing settings are all absent from the lane's
+-- surface applies to it; unconditional entries apply everywhere.
 local function catalog_ids(entries, combo)
   local surface = lane_surface(combo)
   local ids, conditional = {}, {}
   for _, e in ipairs(entries) do
-    local applies
-    if not e.closes then
-      applies = true
-    else
-      local has = false
-      for _, f in ipairs(surface) do
-        if f == e.closes then has = true break end
-      end
-      applies = not has
-    end
-    if applies then
+    if not closes_hit(e, surface) then
       if e.closes then conditional[#conditional + 1] = e.id
       else ids[#ids + 1] = e.id end
     end
   end
   for _, id in ipairs(conditional) do ids[#ids + 1] = id end
   return ids
+end
+
+local function catalog_applies(entries, id, combo)
+  for _, got in ipairs(catalog_ids(entries, combo)) do
+    if got == id then return true end
+  end
+  return false
 end
 
 -- ---------------------------------------------------------------- want
@@ -318,6 +510,8 @@ local function load_want(name)
         else
           local kind, p = rest:match("^(%a+)%s+/(.*)/$")
           if not kind or (kind ~= "out" and kind ~= "fatal") then bad() end
+          if p == "" then die(name .. ".want line " .. ln
+            .. ": empty exe pattern — it would match anything") end
           w.exe, w.exe_pat = kind, p
         end
       elseif key == "lua54" or key == "luajit" then
@@ -326,13 +520,24 @@ local function load_want(name)
         else
           local kind, p = rest:match("^(%a+)%s+/(.*)/$")
           if not kind or (kind ~= "out" and kind ~= "fails") then bad() end
+          if p == "" then die(name .. ".want line " .. ln
+            .. ": empty lua pattern — it would match anything") end
           w[slot], w[slot .. "_pat"] = kind, p
         end
       elseif key == "pair" then
         if rest ~= "agree" and rest ~= "split" then bad() end
         w.pair = rest
       elseif key == "split" then
+        if w.split_id then die(name .. ".want line " .. ln .. ": duplicate split pin") end
         w.split_id = rest
+      elseif key == "shift" then
+        if rest ~= "on" and rest ~= "off" then bad() end
+        if w.shift ~= nil then die(name .. ".want line " .. ln .. ": duplicate shift directive") end
+        w.shift = rest
+      elseif key == "oracle" then
+        if rest ~= "lua-fails" then bad() end
+        if w.oracle then die(name .. ".want line " .. ln .. ": duplicate oracle directive") end
+        w.oracle = rest
       elseif key == "stable" then
         if rest ~= "refuse" and rest ~= "agree" then bad() end
         w.stable = rest
@@ -347,49 +552,70 @@ end
 
 -- ---------------------------------------------------------------- observe
 
-local function verdict_of(check, run, pair, entries, combo, check_only, prefer)
+local function verdict_of(check, run, pair, entries, combo, check_only, pinned, default_out)
   if check.kind == "ice" then return "ice" end
   if check.kind == "refuse" then return "refuse" end
   if check_only then return "accept?" end
   if run.kind ~= "ran" then return run.kind end
-  if pair.kind == "consensus" then
-    if run.out == pair.out then return "agree" end
-    local ids = catalog_ids(entries, combo)
-    if #ids == 0 then return "split:?" end
-    local display = ids[1]
-    if prefer then
-      for _, id in ipairs(ids) do
-        if prefer[id] then display = id break end
-      end
-    end
-    return "split:" .. display
+  if pair.kind ~= "consensus" then return pair.kind end
+  if run.out == pair.out then return pair.sole and "agree-one" or "agree" end
+  -- the pardon is hand-granted and narrow: the .want pins the law, the
+  -- law applies to this lane, and the lane's stdout matches the
+  -- default lane's — a catalogued split cannot excuse a different
+  -- wrong answer on a sibling lane. Anything else is a finding.
+  if pinned and default_out and run.out == default_out
+      and catalog_applies(entries, pinned, combo) then
+    return "split:" .. pinned
   end
-  return pair.kind
+  return "split:?"
 end
 
-local function observe(name, src, matrix_mode, check_only, entries, prefer)
+local function lane_uses_base1(combo)
+  return setting_present(lane_surface(combo), "--index-base=1")
+end
+
+local function observe(name, src, arb, matrix_mode, check_only, entries, pinned)
   os.execute("rm -rf " .. shq(SCRATCH .. "/" .. name))
   local lanes = combos(matrix_mode)
-  local l54 = HAVE54 and interp(LUA54, src) or nil
-  local ljit = HAVEJIT and interp(LUAJIT, src) or nil
+  -- the Luas always arbitrate the base-1 materialization (arb); every
+  -- --index-base=1 alm lane runs those same bytes, the rest run the
+  -- verbatim file. One surviving interpreter arbitrates too (sole):
+  -- weaker than a two-Lua consensus, never wasted. pair-none is
+  -- distinguished: both failing the source (a case property, needs
+  -- `oracle: lua-fails`) vs an interpreter missing (environment).
+  local l54 = HAVE54 and interp(LUA54, arb) or nil
+  local ljit = HAVEJIT and interp(LUAJIT, arb) or nil
   local pair
-  if l54 and ljit and l54.kind == "ran" and ljit.kind == "ran" then
-    pair = (l54.out == ljit.out) and { kind = "consensus", out = l54.out }
-      or { kind = "pair-split" }
+  if l54 and ljit then
+    if l54.kind == "ran" and ljit.kind == "ran" then
+      pair = (l54.out == ljit.out) and { kind = "consensus", out = l54.out }
+        or { kind = "pair-split" }
+    else
+      local surv = (l54.kind == "ran" and l54) or (ljit.kind == "ran" and ljit)
+      if surv then
+        pair = { kind = "consensus", out = surv.out, sole = true }
+      else
+        pair = { kind = "pair-none", cause = "source" }
+      end
+    end
   else
-    pair = { kind = "pair-none" }
+    pair = { kind = "pair-none", cause = "missing" }
   end
   local details = {}
   for ci, combo in ipairs(lanes) do
-    local check = alm_check(src, combo.flags)
+    local lsrc = lane_uses_base1(combo) and arb or src
+    local check = alm_check(lsrc, combo.flags)
     local run
     if check.kind == "accept" and not check_only then
-      run = alm_run(src, combo.flags, SCRATCH .. "/" .. name .. "/" .. ci)
+      run = alm_run(lsrc, combo.flags, SCRATCH .. "/" .. name .. "/" .. ci)
     end
-    details[ci] = {
-      combo = combo, check = check, run = run,
-      v = verdict_of(check, run, pair, entries, combo, check_only, prefer),
-    }
+    details[ci] = { combo = combo, check = check, run = run }
+  end
+  -- verdicts second pass: the sibling rule needs the default lane's
+  -- stdout (details[1] is the default lane)
+  local dout = details[1].run and details[1].run.kind == "ran" and details[1].run.out
+  for _, dt in ipairs(details) do
+    dt.v = verdict_of(dt.check, dt.run, pair, entries, dt.combo, check_only, pinned, dout)
   end
   return { l54 = l54, ljit = ljit, pair = pair, details = details }
 end
@@ -474,9 +700,16 @@ local function judge(want, obs, check_only, add, note)
           .. "-- lua --\n" .. obs.pair.out)
       end
     else
-      local okkind = (want.exe == "fatal" and d.run and d.run.kind == "fatal")
-        or (want.exe == "out" and d.run and d.run.kind == "ran"
-          and d.run.out:find(want.exe_pat, 1, false))
+      -- the fatal pin's pattern is matched, not just the kind: a
+      -- DOUBLE FREE regressing into any other alm fatal must go red
+      local okkind
+      if want.exe == "fatal" then
+        okkind = d.run and d.run.kind == "fatal"
+          and d.run.err:find(want.exe_pat, 1, false) ~= nil
+      else
+        okkind = d.run and d.run.kind == "ran"
+          and d.run.out:find(want.exe_pat, 1, false) ~= nil
+      end
       if not okkind then
         add("exe: " .. want.exe .. " /" .. (want.exe_pat or "") .. "/ — observed: "
           .. tostring(d.run and d.run.kind) .. "\n"
@@ -496,22 +729,19 @@ local function judge(want, obs, check_only, add, note)
     end
   end
 
-  if want.split_id then
-    if want.split_id == "?" then
-      add("split: ? — name the law in test.lua's catalog, then pin its id here")
-    else
-      local ids = catalog_ids(CATALOG, { flags = {} })
-      local applies = false
-      for _, id in ipairs(ids) do
-        if id == want.split_id then applies = true break end
-      end
-      if not d.v:match("^split:") then
-        add("split: " .. want.split_id .. " — observed default-lane verdict: " .. d.v)
-      elseif not applies then
-        add("split: " .. want.split_id
-          .. " — that law does not apply to the default surface (its closing setting is present)")
-      end
+  if obs.pair.kind == "pair-none" and obs.pair.cause == "source" and not want.oracle then
+    local ran = false
+    for _, dt in ipairs(obs.details) do
+      if dt.run then ran = true break end
     end
+    if ran then
+      add("pair: both Luas fail this source and no `oracle: lua-fails` is declared"
+        .. " — alm's stdout would grade unchecked; declare the reason or make the source portable")
+    end
+  end
+
+  if want.split_id == "?" then
+    add("split: ? — name the law in test.lua's catalog, then pin its id here")
   end
 
   if want.stable == "agree" then
@@ -525,10 +755,19 @@ local function judge(want, obs, check_only, add, note)
   for _, dt in ipairs(obs.details) do
     local where = "lane [" .. dt.combo.label .. "]"
     if dt.v == "split:?" then
-      add("unnamed split on " .. where .. "\n-- exe --\n" .. ((dt.run and dt.run.out) or "")
+      local why = ""
+      if want.split_id and want.split_id ~= "?" then
+        why = " (split: " .. want.split_id .. " is pinned but does not excuse this lane"
+          .. " — the law is not applicable here, or the lane's stdout differs from the default lane's)"
+      end
+      add("unnamed split on " .. where .. why .. "\n-- exe --\n" .. ((dt.run and dt.run.out) or "")
         .. "-- lua --\n" .. (obs.pair.out or "(the Luas could not arbitrate)"))
-    elseif dt.v == "fatal" and want.exe ~= "fatal" then
-      add("unexpected fatal on " .. where .. ":\n" .. ((dt.run and dt.run.err) or ""))
+    elseif dt.v == "fatal" then
+      if want.exe ~= "fatal" then
+        add("unexpected fatal on " .. where .. ":\n" .. ((dt.run and dt.run.err) or ""))
+      elseif not (dt.run and dt.run.err:find(want.exe_pat, 1, false)) then
+        add("fatal pattern mismatch on " .. where .. ":\n" .. ((dt.run and dt.run.err) or ""))
+      end
     elseif dt.v == "leak" then
       add("leak on " .. where .. ":\n" .. ((dt.run and dt.run.err) or ""))
     elseif dt.v == "bfail" or dt.v == "timeout" or dt.v == "crash" then
@@ -558,10 +797,21 @@ local function lua_pins(obs, w)
   end
 end
 
-local function freeze_text(src, entries)
-  local obs = observe("__freeze", src, "off", false, entries)
+local function freeze_text(src, entries, want, no_shift)
+  -- the shift setting rides the existing .want (a RIG_FORCE re-freeze
+  -- of a dialect case must observe what the gate will run); --no-shift
+  -- covers the first freeze of a not-yet-declared dialect probe
+  local shifton = (not want or want.shift ~= "off") and not no_shift
+  local arb = shifton and write_shifted(src, "__freeze") or src
+  local obs = observe("__freeze", src, arb, "off", false, entries, nil)
   local d = obs.details[1]
   local w = {}
+  -- record the mode observed: a re-freeze of a dialect case must not
+  -- silently re-enable the shift (the minted pins describe the
+  -- verbatim runs only when shift: off rides along)
+  if not shifton then
+    w[#w + 1] = "shift: off"
+  end
 
   -- --freeze pins observations, never a crash (Card 1a): an aborting
   -- compile cannot be frozen, and a refusal whose stderr carries no
@@ -578,9 +828,19 @@ local function freeze_text(src, entries)
     w[#w + 1] = "alm: refuse /" .. pat(msg) .. "/"
   else
     w[#w + 1] = "alm: accept"
-    local run = alm_run(src, {}, SCRATCH .. "/__freeze")
+    -- the default lane already ran inside observe — pin that run,
+    -- never a second one
+    local run = d.run
     if run.kind == "fatal" then
-      w[#w + 1] = "exe: fatal /" .. pat(first_line(run.err)) .. "/"
+      -- trim at the first 0x: ASLR pointers live there (DOUBLE FREE
+      -- lines carry tcache/pointer tails); a stable fatal message
+      -- has none — the pattern is matched by judge, so it must be
+      -- a prefix of every lane's fatal line
+      local msg = (first_line(run.err):gsub("%s+0x%x+.*$", ""))
+      w[#w + 1] = "exe: fatal /" .. pat(msg) .. "/"
+      if obs.pair.kind == "consensus" then
+        w[#w + 1] = "pair: agree"
+      end
     elseif run.kind == "ran" then
       if obs.pair.kind == "consensus" then
         if run.out == obs.pair.out then
@@ -600,6 +860,9 @@ local function freeze_text(src, entries)
     else
       die("freeze: the default lane did not run (" .. run.kind .. "):\n"
         .. (run.err ~= "" and run.err or run.out))
+    end
+    if obs.pair.kind == "pair-none" and obs.pair.cause == "source" then
+      w[#w + 1] = "oracle: lua-fails"
     end
     lua_pins(obs, w)
   end
@@ -624,11 +887,15 @@ end
 -- ---------------------------------------------------------------- main
 
 local filter, check_only, freeze_name, list_only = nil, false, nil, false
+local shift_show, no_shift = nil, false
 for _, a in ipairs(arg) do
   if a == "--lanes=check" then check_only = true
   elseif a == "--list" then list_only = true
+  elseif a == "--no-shift" then no_shift = true
+  elseif a == "--shift" then shift_show = "NEXT"
   elseif a == "--freeze" then freeze_name = "NEXT"
   elseif a:match("^%-%-") then die("unknown flag: " .. a)
+  elseif shift_show == "NEXT" then shift_show = a filter = filter or a
   elseif freeze_name == "NEXT" then freeze_name = a filter = filter or a
   elseif filter then die("one filter only")
   else filter = a end
@@ -659,6 +926,19 @@ if list_only then
   for _, n in ipairs(names) do
     local w = load_want(n)
     print(string.format("%-28s %s", n, w and ("want · matrix " .. w.matrix) or "probe (no .want)"))
+  end
+  os.exit(0)
+end
+
+if shift_show then
+  for _, n in ipairs(names) do
+    local src = CASES .. "/" .. n .. ".lua"
+    local f = io.open(src, "r")
+    if not f then die("cannot read " .. src) end
+    print("=== " .. n .. " — base-1 materialization (what the Luas and the"
+      .. " --index-base=1 lanes run)")
+    io.write(shift_up(f:read("*a"), n))
+    f:close()
   end
   os.exit(0)
 end
@@ -729,7 +1009,7 @@ if freeze_name then
       print("SKIP   " .. n .. " — .want exists (set RIG_FORCE=1 to overwrite)")
     else
       if existing then existing:close() end
-      local text = freeze_text(CASES .. "/" .. n .. ".lua", CATALOG)
+      local text = freeze_text(CASES .. "/" .. n .. ".lua", CATALOG, load_want(n), no_shift)
       local f = assert(io.open(want_path, "w"))
       f:write(text)
       f:close()
@@ -742,8 +1022,8 @@ end
 
 print(string.format("alm rig · %d cases · lua5.4 %s · luajit %s%s",
   #names,
-  HAVE54 and "armed" or "MISSING",
-  HAVEJIT and "armed" or "MISSING",
+  HAVE54 and "ready" or "MISSING",
+  HAVEJIT and "ready" or "MISSING",
   check_only and " · check-only" or ""))
 
 local fails, lanes_total, splits_named = 0, 0, 0
@@ -751,8 +1031,10 @@ local unnamed_gated, unnamed_probe, probes = 0, 0, 0
 for _, n in ipairs(names) do
   local want = load_want(n)
   local src = CASES .. "/" .. n .. ".lua"
-  local prefer = want and want.split_id and { [want.split_id] = true } or nil
-  local obs = observe(n, src, want and want.matrix or "full", check_only, CATALOG, prefer)
+  local shifton = not want or want.shift ~= "off"
+  local arb = shifton and write_shifted(src, n) or src
+  local pinned = want and want.split_id or nil
+  local obs = observe(n, src, arb, want and want.matrix or "full", check_only, CATALOG, pinned)
   lanes_total = lanes_total + #obs.details
 
   local problems, notes = {}, {}

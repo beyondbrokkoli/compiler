@@ -20,11 +20,18 @@
 # plain lanes unboxing through the cell's slot, the classification
 # covering all four source kinds) is recorded for the lead; the
 # ownership model is a ruling-sized decision, not a card-sized patch.
-# Default-lane facts. The compile accepts, the exe prints 1 and dies
-# with the double free at exit, and the Luas fail earlier on their own
-# nil upvalue indexing — they cannot arbitrate (pair-none on every
-# lane, no split pin applies).
+#
+# Single-sourced under shift routing — the twin is gone. The Luas run
+# the shift-up (y borrows x[1], the same slot one over) and print 1:
+# consensus on every lane. alm prints its own lane's value before dying
+# the DOUBLE FREE on every lane — the quarantine makes it
+# deterministic: the first free leaves the header poisoned in
+# perpetuity, the second reads the poison. The fatal pattern is the
+# hand-trimmed stable prefix (the raw line carries the ASLR pointer
+# and tcache bytes); the pattern is matched by the judge now, not just
+# the fatal kind.
 alm: accept
 exe: fatal /alm fatal: DOUBLE FREE of AlmTable header/
-lua54: fails /attempt to index a nil value %(upvalue 'y'%)/
-luajit: fails /attempt to index upvalue 'y' %(a nil value%)/
+lua54: out /1/
+luajit: out /1/
+pair: agree

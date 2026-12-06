@@ -1,5 +1,5 @@
 alm: accept
 exe: agree
 pair: agree
-lua54: out //
-luajit: out //
+lua54: out /^$/
+luajit: out /^$/

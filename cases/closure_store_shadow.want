@@ -9,9 +9,14 @@
 # keep is needed, and the program compiles. Runtime: g's store
 # displaces the outer record's row, which nobody holds, so the plain
 # store frees it; q's row stays housed in the shadowing record and
-# dies with it; the leak oracle passes. The Luas fail on the source
-# (q indexes a nil under 1-based indexing), so they cannot arbitrate.
+# dies with it; the leak oracle passes.
+#
+# Full arbitration under shift routing: the Luas run the shift-up and
+# print 3 then 0 — the capture-depth precision is Lua-checked on every
+# lane. exe: agree re-derives the default lane's first line against the
+# consensus every run.
 alm: accept
-exe: out /3/
-lua54: fails /attempt to index a nil value %(local 'q'%)/
-luajit: fails /attempt to index local 'q' %(a nil value%)/
+exe: agree
+pair: agree
+lua54: out /3/
+luajit: out /3/

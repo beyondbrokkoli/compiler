@@ -5,10 +5,13 @@
 # call refused. The upvalue claim recording (capture-depth resolved)
 # covers this shape with no extra mechanism; it is pinned beside the
 # defect case to hold the planner's independence from the borrower's
-# declaration order. Same envelope, same yield predicate, same
-# default-lane facts as closure_store_later_borrower (pair-none on
-# every lane, no split pin applies).
+# declaration order. Same envelope, same yield predicate as
+# closure_store_later_borrower.
+#
+# Full arbitration under shift routing: the Luas run the shift-up and
+# print 1; exe: agree re-derives the default lane every run.
 alm: accept
-exe: out /1/
-lua54: fails /attempt to index a nil value %(local 'r'%)/
-luajit: fails /attempt to index local 'r' %(a nil value%)/
+exe: agree
+pair: agree
+lua54: out /1/
+luajit: out /1/

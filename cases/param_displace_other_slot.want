@@ -5,14 +5,16 @@
 # ride the per-literal fact and the borrower scan is key-aware (the
 # same predicate the displacement-keep planner uses). A slot-blind
 # refusal would reject this program; the pin holds the line.
-# The exe prints 2; the Luas print nil — real Lua indexes a[1] as the
-# second row and reads s[0] absent, which renders nil there and 0 in
-# alm under --index-base=1 — the base0-rows law separates the surfaces
-# on the default lane, zero-render-absent everywhere else. Both are
-# catalogued; no unnamed split.
+#
+# Fully arbitrated under shift routing: the Luas run the shift-up
+# (s = a[2], print(s[1]) — the same borrowed row one slot over) and
+# print 2. The old base0-rows and zero-render-absent splits were
+# artifacts of feeding the 0-based text to 1-based lanes (Lua read an
+# absent s[0] and rendered nil); the shifted spelling reads a real
+# slot under both bases. exe: agree re-derives the default lane every
+# run.
 alm: accept
-exe: out /2/
-split: base0-rows
+exe: agree
 pair: agree
-lua54: out /nil/
-luajit: out /nil/
+lua54: out /2/
+luajit: out /2/

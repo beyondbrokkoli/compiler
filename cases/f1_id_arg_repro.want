@@ -6,12 +6,13 @@
 # baseline (dda2c7d): printed 9 — z's header had reused the chunk. The
 # quarantine makes the use die on the poisoned esize.
 #
-# Before (default lane): accept · rc 0 · prints 9.
-# After (default lane):  rc 134 · released-row fatal, every lane.
-# The Luas fail at print(r[0]) — r is nil on their side (a[0] was
-# never set); the value the pair cannot see lives on the twin
-# (f1_id_arg_twin).
+# Single-sourced under shift routing: the Luas run the shift-up
+# (r = a[1], f(id(a)) — the same shape one slot over) and print 1.
+# Full arbitration on every lane, no twin, no padding row. A regression
+# to the silent 9 reds twice: the exe: fatal pin and split:? on every
+# lane.
 alm: accept
 exe: fatal /alm fatal: store through a released row — its housing was already overwritten/
-lua54: fails /attempt to index a nil value %(local 'r'%)/
-luajit: fails /attempt to index local 'r' %(a nil value%)/
+lua54: out /1/
+luajit: out /1/
+pair: agree

@@ -11,20 +11,18 @@
 #   constructor spelling and this one.)
 # After (default lane):  rc 134 · released-row fatal, every lane.
 #
-# The housing is built by a[0] = {…}, not by a constructor: every
-# access here is the literal key 0, so the program is base-coherent —
-# the shape fires identically under --index-base=1 and alm dies the
-# same fatal on all 34 lanes. The constructor spelling cannot be
-# pinned: under the 1-based lanes a[0] is an absent read, r is a null
-# row, and the write dies `alm runtime error: attempt to index a nil
-# value (null table row)` — a real crash lane the rig reds on any
-# case (measured at the baseline; the probe did not grade it). The
-# Luas run this source clean — r is a real row on their side and z[0]
-# is nil — so the lua pins carry their consensus answer; the twin
-# (f1_dangling_store_twin) is the spelling where the Luas print the
-# corrupted-vs-saved value 9.
+# The housing is built by a[0] = {…}, not by a constructor: the landed,
+# measured spelling stays canonical. Under shift routing the store-
+# built caveat is gone anyway: the shift-up reads the same shape one
+# slot over, so no lane sees an absent read or a null row — the
+# constructor spelling would be expressible again (its 1-based crash
+# lane was an artifact of feeding the 0-based text to base-1 lanes).
+# The Luas run the shift-up (r[1] = 42 writes r's own old row; z is
+# untouched) and print 9 — the value the twin used to carry. A
+# regression to the silent 42 reds twice: the exe: fatal pin and
+# split:? on every lane.
 alm: accept
 exe: fatal /alm fatal: store through a released row — its housing was already overwritten/
-lua54: out /nil/
-luajit: out /nil/
+lua54: out /9/
+luajit: out /9/
 pair: agree

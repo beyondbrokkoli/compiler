@@ -5,16 +5,20 @@
 # and then dropped the Box, the chunk returned to malloc, and `local
 # z = {9}` revalidated it as z's own header — the use read z's lane.
 # The quarantine (the poisoned header never returns to malloc while
-# the leak oracle is armed) makes the use die on the poisoned esize:
+# the leak oracle is watching) makes the use die on the poisoned esize:
 # the silent wrong answer is a named fatal again.
 #
-# Before (default lane): accept · rc 0 · prints 9.
-# After (default lane):  rc 134 · released-row fatal, every lane.
-# The Luas fail earlier on their own nil indexing (t[0] is nil there),
-# so the 0-based source's printed value is what the pair cannot see —
-# hole (c). The 1-based twin (f1_arm_gated_twin) is the lane that
-# arbitrates it.
+# Single-sourced under shift routing — the 1-based twin and its padding
+# row are gone. This file is the canonical base-0 program, verbatim on
+# the default lane and every base-0 lane; the base-1 lanes and both
+# Luas run its shift-up: the same shape one slot over, one row, no
+# padding. The Luas print the intended answer 0; alm dies the
+# released-row fatal on every lane (fatal 34, measured). A regression
+# to the silent 9 reds twice: the exe: fatal pin (the pattern is
+# matched, not just the kind) and split:? on every lane — no catalog
+# law excuses a value mismatch.
 alm: accept
 exe: fatal /alm fatal: store through a released row — its housing was already overwritten/
-lua54: fails /attempt to index a nil value %(field 'integer index'%)/
-luajit: fails /attempt to index a nil value/
+lua54: out /0/
+luajit: out /0/
+pair: agree

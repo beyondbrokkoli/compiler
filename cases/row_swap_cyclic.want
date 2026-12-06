@@ -11,7 +11,10 @@
 # Default-lane message (verbatim):
 #   cyclic row store — the row read would be stored into a table that
 #   already contains it (alm's element types are finite)
-# The message is not lane-stable: under --index-base=1 the swapped
-# keys shift slot and the unproven-key law refuses the store first.
-# The refusal itself is lane-stable — that is what this pin enforces.
+# The message is lane-stable under shift routing: the base-1 lanes run
+# the shift-up, where the swapped keys are literals on both bases and
+# the cyclic-store law fires first everywhere (measured byte-identical
+# first lines on the default lane and --index-base=1; the old
+# not-lane-stable note described feeding the 0-based text to 1-based
+# lanes, which the routing no longer does).
 stable: refuse

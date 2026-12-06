@@ -16,14 +16,15 @@
 # earlier statement's keeps (the alias shape local s = r stays accepted,
 # and block-nested and function-body housings keep their rows too).
 #
-# Default-lane pins. The Luas fail on this source: ({ {1, 2} })[0] is
-# nil there, so r[0] is an index of nil — they cannot arbitrate
-# (pair-none on every lane, no split pin applies). The exe reads the row
-# the dialect's laws promise (rows index from 0; the base0-rows law is
-# what separates the surfaces) and prints 1.
+# Full arbitration under shift routing: the Luas run the shift-up
+# (({ {1, 2} })[1], then r[1] — the same row, one slot over) and print
+# 1. The old pair-none hole and the base0-rows split are both gone:
+# the anonymous-housing read is Lua-checked on every lane, and exe:
+# agree re-derives the default lane every run.
 # (Pattern pins run in Lua-pattern mode: --freeze escapes the magic
 # bytes; hand pins must too.)
 alm: accept
-exe: out /1/
-lua54: fails /attempt to index a nil value %(local 'r'%)/
-luajit: fails /attempt to index local 'r' %(a nil value%)/
+exe: agree
+pair: agree
+lua54: out /1/
+luajit: out /1/

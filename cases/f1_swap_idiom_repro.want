@@ -8,11 +8,12 @@
 # the poisoned esize. (The keep for this shape is Card 9 / S15 — the
 # shape is valid and common; the fatal is the net until then.)
 #
-# Before (default lane): accept · rc 0 · prints 9.
-# After (default lane):  rc 134 · released-row fatal, every lane.
-# The Luas fail at print(r[0]) — f returned nil on their side; the
-# arbitrated value lives on the twin (f1_swap_idiom_twin).
+# Single-sourced under shift routing: the Luas run the shift-up and
+# print 1 — the arbitrated value that used to live only on the twin.
+# A regression to the silent 9 reds twice: the exe: fatal pin and
+# split:? on every lane.
 alm: accept
 exe: fatal /alm fatal: store through a released row — its housing was already overwritten/
-lua54: fails /attempt to index a nil value %(local 'r'%)/
-luajit: fails /attempt to index local 'r' %(a nil value%)/
+lua54: out /1/
+luajit: out /1/
+pair: agree
