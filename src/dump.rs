@@ -992,6 +992,7 @@ fn render_keeps(keeps: &[crate::shape::Keep]) -> String {
         .map(|k| match k {
             crate::shape::Keep::Name(n) => n.clone(),
             crate::shape::Keep::Ghost(g) => format!("ghost {g}"),
+            crate::shape::Keep::Slot => "slot".to_string(),
         })
         .collect::<Vec<_>>()
         .join(", ")

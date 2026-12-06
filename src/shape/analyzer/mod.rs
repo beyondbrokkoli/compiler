@@ -88,12 +88,14 @@ impl Binding {
 
 type Scope = BTreeMap<String, Binding>;
 
+type CallSiteBorrows = BTreeMap<(NodeId, NodeId), BTreeMap<String, BTreeSet<Option<i64>>>>;
+type CallSiteBorrowGhosts = BTreeMap<(NodeId, NodeId), Vec<(String, Option<i64>, usize)>>;
+
 struct WalkState {
     scopes: Vec<Scope>,
     changed: bool,
     arm_depth: usize,
 }
-
 #[derive(Clone, Copy)]
 struct Recording {
     _priv: (),
@@ -372,6 +374,13 @@ struct Analyzer {
     fn_moved_params: BTreeMap<NodeId, BTreeSet<String>>,
     fn_displace_params: BTreeMap<NodeId, BTreeMap<String, BTreeSet<Option<i64>>>>,
     fn_displace_upvals: BTreeMap<NodeId, BTreeMap<String, BTreeSet<Option<i64>>>>,
+    call_site_borrows: CallSiteBorrows,
+    call_site_borrow_ghosts: CallSiteBorrowGhosts,
+    call_site_once: BTreeSet<(NodeId, NodeId)>,
+    fn_ret_reads: BTreeMap<NodeId, BTreeMap<String, BTreeSet<Option<i64>>>>,
+    fn_ret_read_impure: BTreeSet<NodeId>,
+    ret_read_ghosts: BTreeMap<(NodeId, usize, Option<i64>), usize>,
+    fn_keeps_displace: BTreeSet<(NodeId, String, Option<i64>)>,
     fn_ret_params: BTreeMap<NodeId, BTreeSet<usize>>,
     fn_ret_reach: BTreeMap<NodeId, BTreeSet<usize>>,
     fn_ret_reaches: Vec<BTreeSet<usize>>,
@@ -486,6 +495,13 @@ pub fn analyze(ctx: &AnalysisContext<'_>, walk_pins: bool, surface: &Surface) ->
         fn_moved_params: BTreeMap::new(),
         fn_displace_params: BTreeMap::new(),
         fn_displace_upvals: BTreeMap::new(),
+        call_site_borrows: BTreeMap::new(),
+        call_site_borrow_ghosts: BTreeMap::new(),
+        call_site_once: BTreeSet::new(),
+        fn_ret_reads: BTreeMap::new(),
+        fn_ret_read_impure: BTreeSet::new(),
+        ret_read_ghosts: BTreeMap::new(),
+        fn_keeps_displace: BTreeSet::new(),
         fn_ret_params: BTreeMap::new(),
         fn_ret_reach: BTreeMap::new(),
         fn_ret_reaches: Vec::new(),

@@ -260,6 +260,17 @@ impl<'a> IrLowerer<'a> {
                         self.table_set_fast(t_reg, k, v_reg, &store_elem, layout)?;
                     }
                     StoreLane::Checked => match displace_keeps.filter(|k| !k.is_empty()) {
+                        Some(keeps) if keeps.iter().any(|k| matches!(k, Keep::Slot)) => {
+                            let old = self.next_reg();
+                            self.emit(bridges::table_get::<Ptr>(Reg::new(old), t_reg, key));
+                            self.table_set_keep(
+                                t_reg,
+                                key,
+                                v_reg,
+                                &store_elem,
+                                vec![Reg::new(old)],
+                            )?;
+                        }
                         Some(keeps) => {
                             let keep_regs = self.resolve_keeps(keeps)?;
                             self.table_set_keep(t_reg, key, v_reg, &store_elem, keep_regs)?;

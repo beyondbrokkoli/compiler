@@ -236,6 +236,9 @@ impl Analyzer {
                 result = Err(err);
             }
         });
+        if !matches!(body.last(), Some(Stmt::Return { .. })) {
+            self.fn_ret_read_impure.insert(fn_ptr);
+        }
         if omni::enabled() {
             omni::collection_end(fn_ptr, &omni::root_faces_of(&self.walk.scopes));
             omni::dump_scopes(

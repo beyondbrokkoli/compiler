@@ -299,30 +299,48 @@ impl Analyzer {
 
     fn refuse_displaced_arg(
         &self,
+        rec: Gate,
         callee: &str,
         param: &str,
         arg: &str,
         keys: &BTreeSet<Option<i64>>,
+        fn_ptr: NodeId,
     ) -> Result<(), ShapeError> {
+        if !rec.on() {
+            return Ok(());
+        }
         let Ok((_, bind)) = self.resolve(arg) else {
             return Ok(());
         };
-        let (borrowers, _) = self.cell_borrowers(&bind.aliases, keys.iter().copied(), Some(arg));
-        let Some(b) = borrowers.first() else {
-            return Ok(());
-        };
-        Err(ShapeError(Diagnostic::lifetime(format!(
-            "'{callee}' displaces its parameter '{param}' — the row read into '{b}' is \
-             housed in the record passed to it and the callee cannot spare it"
-        ))))
+        for k in keys {
+            if self
+                .fn_keeps_displace
+                .contains(&(fn_ptr, param.to_string(), *k))
+            {
+                continue;
+            }
+            let (borrowers, _) = self.cell_borrowers(&bind.aliases, [*k], Some(arg));
+            let Some(b) = borrowers.first() else {
+                continue;
+            };
+            return Err(ShapeError(Diagnostic::lifetime(format!(
+                "'{callee}' displaces its parameter '{param}' — the row read into '{b}' is \
+                 housed in the record passed to it and the callee cannot spare it"
+            ))));
+        }
+        Ok(())
     }
 
     fn refuse_displaced_upval(
         &self,
+        rec: Gate,
         callee: &str,
         upval: &str,
         keys: &BTreeSet<Option<i64>>,
     ) -> Result<(), ShapeError> {
+        if !rec.on() {
+            return Ok(());
+        }
         let Ok((_, bind)) = self.resolve(upval) else {
             return Ok(());
         };
@@ -829,6 +847,14 @@ impl Analyzer {
                 let mut ret_pinned = false;
                 let mut ret_arg_sites: BTreeSet<usize> = BTreeSet::new();
                 let mut ret_lineage: RowLineage = BTreeMap::new();
+                if displaced_params.is_some() {
+                    self.call_site_borrows
+                        .entry((fn_ptr, expr.id()))
+                        .or_default();
+                    if self.fn_walk.is_empty() && self.loop_scope_entries.is_empty() {
+                        self.call_site_once.insert((fn_ptr, expr.id()));
+                    }
+                }
                 for (i, a) in args.iter().enumerate() {
                     if let Expr::Identifier { name: n, .. } = a {
                         let moves_it = moved_params
@@ -863,11 +889,42 @@ impl Analyzer {
                             .as_ref()
                             .and_then(|m| params.get(i).and_then(|p| m.get(p)))
                         {
+                            if let Ok((_, arg_bind)) = self.resolve(n) {
+                                let p_name = params.get(i).cloned().unwrap_or_default();
+                                let borrowed: BTreeSet<Option<i64>> = keys
+                                    .iter()
+                                    .copied()
+                                    .filter(|k| {
+                                        !self
+                                            .cell_borrowers(&arg_bind.aliases, [*k], Some(n))
+                                            .0
+                                            .is_empty()
+                                    })
+                                    .collect();
+                                self.call_site_borrows
+                                    .entry((fn_ptr, expr.id()))
+                                    .or_default()
+                                    .insert(p_name.clone(), borrowed);
+                                let mut hits: Vec<(String, Option<i64>, usize)> = Vec::new();
+                                for k in keys {
+                                    let (_, ks) =
+                                        self.cell_borrowers(&arg_bind.aliases, [*k], Some(n));
+                                    for g in ks {
+                                        hits.push((p_name.clone(), *k, g));
+                                    }
+                                }
+                                self.call_site_borrow_ghosts
+                                    .entry((fn_ptr, expr.id()))
+                                    .or_default()
+                                    .extend(hits);
+                            }
                             self.refuse_displaced_arg(
+                                rec,
                                 name,
                                 params.get(i).map(|p| p.as_str()).unwrap_or(""),
                                 n,
                                 keys,
+                                fn_ptr,
                             )?;
                         }
                         if ret_params.as_ref().is_some_and(|r| r.contains(&i))
@@ -909,7 +966,7 @@ impl Analyzer {
                 }
                 if let Some(upvals) = self.fn_displace_upvals.get(&fn_ptr) {
                     for (u, keys) in upvals {
-                        self.refuse_displaced_upval(name, u, keys)?;
+                        self.refuse_displaced_upval(rec, name, u, keys)?;
                     }
                 }
                 if let Some(shape) = self.fn_ret_shapes.get(&fn_ptr) {
@@ -931,7 +988,84 @@ impl Analyzer {
                             }
                         }
                     }
-                    Ok((shape.ty.clone(), aliases, lineage))
+                    let mut fiction_ty: Option<Ty> = None;
+                    if let Some(ret_reads) = self.fn_ret_reads.get(&fn_ptr)
+                        && !self.fn_ret_read_impure.contains(&fn_ptr)
+                    {
+                        for (p, keys) in ret_reads {
+                            let Some(pos) = params.iter().position(|x| x == p) else {
+                                continue;
+                            };
+                            let Some(Expr::Identifier { name: n, .. }) = args.get(pos) else {
+                                continue;
+                            };
+                            let Ok((_, arg_bind)) = self.resolve(n) else {
+                                continue;
+                            };
+                            let bases: BTreeSet<usize> = arg_bind
+                                .aliases
+                                .iter()
+                                .copied()
+                                .filter(|s| !is_root(s))
+                                .collect();
+                            if bases.is_empty() {
+                                continue;
+                            }
+                            let mut row_ty = Pending;
+                            for k in keys {
+                                let ghost = match self.ret_read_ghosts.entry((expr.id(), pos, *k)) {
+                                    std::collections::btree_map::Entry::Occupied(e) => *e.get(),
+                                    std::collections::btree_map::Entry::Vacant(e) => {
+                                        let g = self.lattice.row_ghost_next;
+                                        self.lattice.row_ghost_next += 1;
+                                        e.insert(g);
+                                        g
+                                    }
+                                };
+                                self.lattice.ghost_mints.entry(ghost).or_insert_with(|| {
+                                    GhostMint {
+                                        bases: bases.clone(),
+                                        key: k.map(GhostKey::Int),
+                                    }
+                                });
+                                for &s in &bases {
+                                    row_ty = join_ty(&row_ty, &self.lattice.site_elem[s]);
+                                    self.lattice.needed[s] = true;
+                                    lineage.entry(s).or_insert((n.clone(), 1));
+                                }
+                                if let Some(kk) = k {
+                                    let real: Vec<usize> = bases
+                                        .iter()
+                                        .copied()
+                                        .filter(|s| !is_root(s) && !is_ghost(s))
+                                        .collect();
+                                    if let [real_site] = real.as_slice()
+                                        && let Some(&slot) = self
+                                            .lattice
+                                            .site_slots
+                                            .get(real_site)
+                                            .and_then(|m| m.get(kk))
+                                    {
+                                        let birth = if is_ghost(&slot) {
+                                            self.lattice.ghost_site.get(&slot).copied()
+                                        } else {
+                                            Some(slot)
+                                        };
+                                        if let Some(b) = birth {
+                                            self.lattice.ghost_site.insert(ghost, b);
+                                        }
+                                    }
+                                }
+                                aliases.insert(ghost);
+                            }
+                            fiction_ty = Some(match fiction_ty {
+                                None => row_ty,
+                                Some(t) => join_ty(&t, &row_ty),
+                            });
+                        }
+                    }
+                    let ty = fiction_ty.unwrap_or_else(|| shape.ty.clone());
+                    Ok((ty, aliases, lineage))
                 } else {
                     Ok((Pending, BTreeSet::new(), BTreeMap::new()))
                 }

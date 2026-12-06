@@ -1,0 +1,20 @@
+# Card 6 companion — the kept fatal: the arm-gated displacement.
+# The callee's store lives inside an if arm, so the walk never records
+# it as a displacement (only unconditional stores are recorded — the
+# Card 5 policy that keeps the refusal from becoming a false refusal on
+# gated stores that skip). With no recorded displacement there is no
+# call-site borrower fact, no keep plan, and no refusal: the hazard is
+# invisible to the mapping and the released-row fatal stays. This is
+# the "one fatal pinned for the still-unseen shapes" the card asks for —
+# the shape the mechanism does not handle, loud at runtime, never
+# silent. Card 7's fixpoint replan is the natural next owner.
+# The gate itself is honest: t[0][3] < t[0][4] reads 3 and 4, the store
+# fires, and the row r holds is displaced inside the call.
+#
+# Default-lane facts. The compile accepts (no refusal — the mapping
+# never forms), the exe dies with the released-row fatal, and the Luas
+# fail earlier on their own nil indexing (t[0] is nil there).
+alm: accept
+exe: fatal /alm fatal: store through a released row — its housing was already overwritten/
+lua54: fails /attempt to index a nil value %(field 'integer index'%)/
+luajit: fails /attempt to index a nil value/

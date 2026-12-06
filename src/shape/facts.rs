@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub enum Keep {
     Name(String),
     Ghost(usize),
+    Slot,
 }
 
 #[derive(Clone)]

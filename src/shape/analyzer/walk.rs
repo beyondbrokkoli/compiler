@@ -944,6 +944,30 @@ impl Analyzer {
             }
 
             Stmt::Return { value, .. } => {
+                if let Some((fn_ptr, params)) =
+                    self.fn_walk.last().map(|(fp, ps)| (*fp, ps.clone()))
+                {
+                    let param_read = match value {
+                        Some(Expr::Index { obj, .. }) => matches!(
+                            obj.as_ref(),
+                            Expr::Identifier { name, .. } if params.iter().any(|p| p == name)
+                        ),
+                        _ => false,
+                    };
+                    if param_read
+                        && let Some(Expr::Index { obj, key, .. }) = value
+                        && let Expr::Identifier { name, .. } = obj.as_ref()
+                    {
+                        self.fn_ret_reads
+                            .entry(fn_ptr)
+                            .or_default()
+                            .entry(name.clone())
+                            .or_default()
+                            .insert(const_key_value(key, self.surface.index_base()));
+                    } else {
+                        self.fn_ret_read_impure.insert(fn_ptr);
+                    }
+                }
                 if let Some(v) = value {
                     let (ty, mut aliases, lineage) = self.infer_expr(rec, v)?;
                     self.check_uses(rec, v)?;

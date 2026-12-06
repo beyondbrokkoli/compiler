@@ -223,6 +223,10 @@ impl<'a> IrLowerer<'a> {
                     );
                     regs.push(r);
                 }
+                Keep::Slot => panic!(
+                    "a slot keep materializes in the store's own lane — \
+                     the displaced cell is loaded there, never resolved here"
+                ),
             }
         }
         regs.sort_unstable_by_key(|r| r.id);

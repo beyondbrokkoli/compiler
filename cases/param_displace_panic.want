@@ -1,28 +1,27 @@
-# Card 5 · S9 stopgap — the call-site displacement refusal.
-# The proof is caller-local plus one per-literal fact: the walk records,
-# at each function literal, which params and upvalues displace cells
-# (with the displaced keys), and at a call site whose argument feeds a
-# displaced param it scans the live scopes for a binding whose ghost
-# claims a displaced cell. No caller-to-callee dataflow: the callee's
-# fact is recorded at its own body walk, and the borrower scan is the
-# displacement-keep planner's own predicate re-pointed at the call site.
-# Only unconditional stores are recorded — a store inside an if/while
-# arm is never recorded — so this refusal cannot become a false refusal
-# on a callee whose store may not fire (measured: the gated store that
-# skips runs clean; the gated store that fires stays a runtime fatal).
-# This replaces the runtime fatal for this shape. The returned-row
-# sibling (fn_read_panic) does not flip: a row read through an
-# alias-free param mints no ghost, so the caller's binding carries no
-# borrow context for the scan to find — that is Card 6's dual, and the
-# exe fatal stays pinned there. Card 6 makes the displacement walk see
-# per-call param aliases; this refusal then flips to accept.
+# Card 6 · S9.1/S9.2 — per-call param alias sets; the refusal yields.
+# The call site records, for every call whose callee displaces a param,
+# which of the callee's displaced keys a live borrower claims at that
+# site. The callee's displacement store plans a slot keep when the
+# callee has exactly one call site, in the root extent, not loop-nested,
+# and that site's scan claims the key: the store materializes the
+# displaced row (table-get) and passes it as the keep, the runtime marks
+# it detached, and the borrower's own scope exit frees it through the
+# detached lane. Without the detached marking the row leaks (measured:
+# 1 allocation leaked at exit before the marking landed) — the marking
+# is what routes the borrower's free through alm_tbl_free_detached.
+# The one-site/root-extent rule is the sound envelope: a callee shared
+# by several sites, or called in a loop, would on its second execution
+# displace the row the first call stored — a row nobody holds — so the
+# keep must not fire there; Card 5's refusal stays for those shapes.
+# Card 5's refusal now yields exactly when the keep is planned and
+# refuses otherwise; the refusal itself is judged in the interleave
+# pass, after the keep planning has converged.
 #
-# Default-lane message (verbatim):
-#   'f' displaces its parameter 't' — the row read into 'r' is housed
-#   in the record passed to it and the callee cannot spare it
-# The refusal is lane-stable (34/34 lanes): the displaced keys and the
-# ghost mint keys shift together under --index-base=1.
-stable: refuse
-alm: refuse /'f' displaces its parameter 't' — the row read into 'r' is housed in the record passed to it and the callee cannot spare it/
+# Default-lane facts. The displacement is handled: the program
+# compiles, runs, prints 1, and the exe lane's leak oracle passes. The
+# Luas still fail on the source (a nil index), so they cannot arbitrate
+# (pair-none on every lane, no split pin applies).
+alm: accept
+exe: out /1/
 lua54: fails /attempt to index a nil value %(local 'r'%)/
 luajit: fails /attempt to index local 'r' %(a nil value%)/
