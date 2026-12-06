@@ -334,6 +334,7 @@ impl Analyzer {
     fn refuse_displaced_upval(
         &self,
         rec: Gate,
+        fn_ptr: NodeId,
         callee: &str,
         upval: &str,
         keys: &BTreeSet<Option<i64>>,
@@ -341,17 +342,33 @@ impl Analyzer {
         if !rec.on() {
             return Ok(());
         }
-        let Ok((_, bind)) = self.resolve(upval) else {
+        let claimed = self
+            .fn_capture_depths
+            .get(&fn_ptr)
+            .and_then(|m| m.get(upval))
+            .and_then(|d| self.walk.scopes.get(*d))
+            .and_then(|s| s.get(upval))
+            .map(|b| b.shape.clone());
+        let Some(shape) = claimed else {
             return Ok(());
         };
-        let (borrowers, _) = self.cell_borrowers(&bind.aliases, keys.iter().copied(), Some(upval));
-        let Some(b) = borrowers.first() else {
-            return Ok(());
-        };
-        Err(ShapeError(Diagnostic::lifetime(format!(
-            "'{callee}' displaces cells of '{upval}' — the row read into '{b}' is \
-             housed there and the callee cannot spare it"
-        ))))
+        for k in keys {
+            if self
+                .fn_keeps_displace
+                .contains(&(fn_ptr, upval.to_string(), *k))
+            {
+                continue;
+            }
+            let (borrowers, _) = self.cell_borrowers(&shape.aliases, [*k], Some(upval));
+            let Some(b) = borrowers.first() else {
+                continue;
+            };
+            return Err(ShapeError(Diagnostic::lifetime(format!(
+                "'{callee}' displaces cells of '{upval}' — the row read into '{b}' is \
+                 housed there and the callee cannot spare it"
+            ))));
+        }
+        Ok(())
     }
 
     fn infer_cell_read(
@@ -855,6 +872,51 @@ impl Analyzer {
                         self.call_site_once.insert((fn_ptr, expr.id()));
                     }
                 }
+                if let Some(upvals) = self.fn_displace_upvals.get(&fn_ptr).cloned() {
+                    self.call_site_borrows
+                        .entry((fn_ptr, expr.id()))
+                        .or_default();
+                    if self.fn_walk.is_empty() && self.loop_scope_entries.is_empty() {
+                        self.call_site_once.insert((fn_ptr, expr.id()));
+                    }
+                    for (u, keys) in &upvals {
+                        let claimed = self
+                            .fn_capture_depths
+                            .get(&fn_ptr)
+                            .and_then(|m| m.get(u))
+                            .and_then(|d| self.walk.scopes.get(*d))
+                            .and_then(|s| s.get(u))
+                            .map(|b| b.shape.clone());
+                        let Some(shape) = claimed else {
+                            continue;
+                        };
+                        let borrowed: BTreeSet<Option<i64>> = keys
+                            .iter()
+                            .copied()
+                            .filter(|k| {
+                                !self
+                                    .cell_borrowers(&shape.aliases, [*k], Some(u))
+                                    .0
+                                    .is_empty()
+                            })
+                            .collect();
+                        self.call_site_borrows
+                            .entry((fn_ptr, expr.id()))
+                            .or_default()
+                            .insert(u.clone(), borrowed);
+                        let mut hits: Vec<(String, Option<i64>, usize)> = Vec::new();
+                        for k in keys {
+                            let (_, ks) = self.cell_borrowers(&shape.aliases, [*k], Some(u));
+                            for g in ks {
+                                hits.push((u.clone(), *k, g));
+                            }
+                        }
+                        self.call_site_borrow_ghosts
+                            .entry((fn_ptr, expr.id()))
+                            .or_default()
+                            .extend(hits);
+                    }
+                }
                 for (i, a) in args.iter().enumerate() {
                     if let Expr::Identifier { name: n, .. } = a {
                         let moves_it = moved_params
@@ -966,7 +1028,7 @@ impl Analyzer {
                 }
                 if let Some(upvals) = self.fn_displace_upvals.get(&fn_ptr) {
                     for (u, keys) in upvals {
-                        self.refuse_displaced_upval(rec, name, u, keys)?;
+                        self.refuse_displaced_upval(rec, fn_ptr, name, u, keys)?;
                     }
                 }
                 if let Some(shape) = self.fn_ret_shapes.get(&fn_ptr) {

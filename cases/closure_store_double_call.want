@@ -1,0 +1,11 @@
+# Card 7 companion — the envelope's boundary, held.
+# Two call sites for the same displacing closure: the second call's
+# store would displace the row the first call's keep spared — a row
+# nobody holds — so the keep must not fire, and Card 5's refusal
+# stands at the hazardous sites. This is Card 6's one-site rule
+# inherited by the upvalue route; the loop-nested call refuses by the
+# same clause (call_site_once) and is measured in the card's commit
+# rather than pinned beside this case. Measured at 9c403a4 and after:
+# the refusal is identical on both sides of the card.
+alm: refuse /'g' displaces cells of 'a' — the row read into 'r' is housed there and the callee cannot spare it/
+stable: refuse

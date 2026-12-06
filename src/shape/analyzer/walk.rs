@@ -91,7 +91,7 @@ impl Analyzer {
         self.own.stmt_temp_frees.insert(stmt.id(), temps);
     }
 
-    fn record_displaced_base(&mut self, obj: &Expr, key: &Expr) {
+    fn record_displaced_base(&mut self, stmt: NodeId, obj: &Expr, key: &Expr) {
         let Expr::Identifier { name, .. } = obj else {
             return;
         };
@@ -102,17 +102,20 @@ impl Analyzer {
         else {
             return;
         };
-        if self.walk.arm_depth > 0 {
-            return;
-        }
         let key_val = const_key_value(key, self.surface.index_base());
         if is_param {
-            self.fn_displace_params
-                .entry(fn_ptr)
+            self.fn_key_stores
+                .entry((fn_ptr, name.clone(), key_val))
                 .or_default()
-                .entry(name.clone())
-                .or_default()
-                .insert(key_val);
+                .insert(stmt);
+            if self.walk.arm_depth == 0 {
+                self.fn_displace_params
+                    .entry(fn_ptr)
+                    .or_default()
+                    .entry(name.clone())
+                    .or_default()
+                    .insert(key_val);
+            }
             return;
         }
         let upval = self.fn_scope_entries.last().is_some_and(|&entry| {
@@ -122,12 +125,18 @@ impl Analyzer {
                     .any(|s| s.contains_key(name))
         });
         if upval {
-            self.fn_displace_upvals
-                .entry(fn_ptr)
+            self.fn_key_stores
+                .entry((fn_ptr, name.clone(), key_val))
                 .or_default()
-                .entry(name.clone())
-                .or_default()
-                .insert(key_val);
+                .insert(stmt);
+            if self.walk.arm_depth == 0 {
+                self.fn_displace_upvals
+                    .entry(fn_ptr)
+                    .or_default()
+                    .entry(name.clone())
+                    .or_default()
+                    .insert(key_val);
+            }
         }
     }
 
@@ -790,7 +799,7 @@ impl Analyzer {
 
                 if matches!(vt, Tbl(_)) {
                     self.plan_displacement_keep(rec, stmt, obj, key, &obj_sites);
-                    self.record_displaced_base(obj, key);
+                    self.record_displaced_base(stmt.id(), obj, key);
                 }
             }
 

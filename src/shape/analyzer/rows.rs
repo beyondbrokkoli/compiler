@@ -419,17 +419,30 @@ impl Analyzer {
         else {
             return;
         };
-        if !is_param || !rec.on() {
+        if !rec.on() {
+            return;
+        }
+        if !is_param
+            && !self
+                .fn_displace_upvals
+                .get(&fn_ptr)
+                .is_some_and(|m| m.contains_key(name))
+        {
             return;
         }
         let key_val = const_key_value(key, self.surface.index_base());
+        let sole_store = self
+            .fn_key_stores
+            .get(&(fn_ptr, name.clone(), key_val))
+            .is_some_and(|s| s.len() == 1 && s.contains(&stmt.id()));
         let sites: Vec<(NodeId, NodeId)> = self
             .call_site_borrows
             .keys()
             .filter(|(f, _)| *f == fn_ptr)
             .copied()
             .collect();
-        let planned = sites.len() == 1
+        let planned = sole_store
+            && sites.len() == 1
             && self.call_site_once.contains(&sites[0])
             && self
                 .call_site_borrows
@@ -437,21 +450,27 @@ impl Analyzer {
                 .and_then(|m| m.get(name))
                 .is_some_and(|ks| ks.contains(&key_val));
         if planned {
+            let hits = self
+                .call_site_borrow_ghosts
+                .get(&(fn_ptr, sites[0].1))
+                .cloned()
+                .unwrap_or_default();
+            let detached: Vec<usize> = hits
+                .iter()
+                .filter(|(p, k, _)| p == name && *k == key_val)
+                .map(|(_, _, g)| *g)
+                .collect();
+            if detached.iter().any(|g| {
+                hits.iter()
+                    .any(|(p, _, g2)| p != name && (g2 == g || self.same_row(*g2, *g)))
+            }) {
+                return;
+            }
             self.own
                 .displace_keeps
                 .insert(stmt.id(), vec![super::facts::Keep::Slot]);
             self.fn_keeps_displace
                 .insert((fn_ptr, name.clone(), key_val));
-            let detached: Vec<usize> = self
-                .call_site_borrow_ghosts
-                .get(&(fn_ptr, sites[0].1))
-                .map(|hits| {
-                    hits.iter()
-                        .filter(|(p, k, _)| p == name && *k == key_val)
-                        .map(|(_, _, g)| *g)
-                        .collect()
-                })
-                .unwrap_or_default();
             self.lattice.detached_ghosts.extend(detached);
         }
     }
