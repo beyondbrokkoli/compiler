@@ -98,7 +98,7 @@ impl<'a> IrLowerer<'a> {
                     self.declare_var(name.clone(), reg, ty, layout)?;
                 }
                 self.null_moves_of(stmt)?;
-                self.emit_stmt_temp_frees(stmt);
+                self.emit_stmt_temp_frees(stmt)?;
             }
             Stmt::Assignment { name, expr, .. } => {
                 if matches!(expr, Expr::Function { .. }) && !self.has_var(name) {
@@ -178,7 +178,7 @@ impl<'a> IrLowerer<'a> {
                 }
                 self.update_var(name, actual_reg, ty, layout)?;
                 self.null_moves_of(stmt)?;
-                self.emit_stmt_temp_frees(stmt);
+                self.emit_stmt_temp_frees(stmt)?;
             }
             Stmt::IndexAssign {
                 obj, key, value, ..
@@ -269,7 +269,7 @@ impl<'a> IrLowerer<'a> {
                 }
 
                 self.null_moves_of(stmt)?;
-                self.emit_stmt_temp_frees(stmt);
+                self.emit_stmt_temp_frees(stmt)?;
             }
             Stmt::While {
                 condition, body, ..
@@ -473,11 +473,11 @@ impl<'a> IrLowerer<'a> {
                     operands.push((r.id(), ty));
                 }
                 self.emit(bridges::print(operands));
-                self.emit_stmt_temp_frees(stmt);
+                self.emit_stmt_temp_frees(stmt)?;
             }
             Stmt::Expr { expr, .. } => {
                 self.lower_expr(expr, None)?;
-                self.emit_stmt_temp_frees(stmt);
+                self.emit_stmt_temp_frees(stmt)?;
             }
             Stmt::Break { .. } => {
                 if let Some(&top) = self.instance_chain.last()
@@ -511,7 +511,7 @@ impl<'a> IrLowerer<'a> {
                     .cloned()
                     .unwrap_or_default();
                 self.emit_frees(&frees)?;
-                self.emit_stmt_temp_frees(stmt);
+                self.emit_stmt_temp_frees(stmt)?;
                 let scope_base = self.break_ctxs.last().expect("checked above").scope_base;
                 self.emit_break_edge_cell_frees(scope_base);
                 let ctx = self.break_ctxs.last_mut().expect("checked above");
@@ -617,7 +617,7 @@ impl<'a> IrLowerer<'a> {
                     .cloned()
                     .unwrap_or_default();
                 self.emit_frees(&frees)?;
-                self.emit_stmt_temp_frees(stmt);
+                self.emit_stmt_temp_frees(stmt)?;
                 self.null_moves_of(stmt)?;
                 if boundary {
                     self.emit_return_path_drain();

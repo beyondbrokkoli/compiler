@@ -392,11 +392,39 @@ impl<'a> IrLowerer<'a> {
         Ok(())
     }
 
-    pub(super) fn emit_stmt_temp_frees(&mut self, stmt: &Stmt) {
-        let Some(sites) = self.shape.stmt_temp_frees.get(&stmt.id()) else {
-            return;
+    pub(super) fn emit_stmt_temp_frees(&mut self, stmt: &Stmt) -> Result<(), LowerError> {
+        let Some(temps) = self.shape.stmt_temp_frees.get(&stmt.id()) else {
+            return Ok(());
         };
-        self.emit_site_frees(sites);
+        let mut frees: BTreeMap<u32, (Reg<Ptr>, Vec<Reg<Ptr>>)> = BTreeMap::new();
+        for t in temps {
+            let Some(&(reg, _)) = self.handles.site_regs.get(&t.site) else {
+                continue;
+            };
+            let keeps = if t.keeps.is_empty() {
+                Vec::new()
+            } else {
+                self.resolve_keeps(&t.keeps)?
+            };
+            frees
+                .entry(reg.id)
+                .or_insert((reg, Vec::new()))
+                .1
+                .extend(keeps);
+        }
+        for (reg, mut keeps) in frees.into_values().rev() {
+            keeps.sort_unstable_by_key(|r| r.id);
+            keeps.dedup_by_key(|r| r.id);
+            if keeps.iter().any(|k| k.id == reg.id) {
+                continue;
+            }
+            if keeps.is_empty() {
+                self.emit(bridges::table_free(reg));
+            } else {
+                self.emit(bridges::table_free_except(reg, keeps));
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn emit_cond_temp_frees(&mut self, stmt: &Stmt) {

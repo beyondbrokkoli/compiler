@@ -417,9 +417,36 @@ pub fn render_shape(facts: &ShapeFacts, ast: &[Stmt]) -> String {
                 }
             }
         };
-        temp_frees("stmt-temp-frees", &facts.stmt_temp_frees);
         temp_frees("cond-temp-frees", &facts.cond_temp_frees);
         temp_frees("arm-temp-frees", &facts.arm_temp_frees);
+    }
+
+    {
+        let entries: Vec<String> = facts
+            .stmt_temp_frees
+            .iter()
+            .filter(|(_, temps)| !temps.is_empty())
+            .map(|(key, temps)| {
+                let list = temps
+                    .iter()
+                    .map(|t| {
+                        if t.keeps.is_empty() {
+                            t.site.to_string()
+                        } else {
+                            format!("{} keeps: {}", t.site, render_keeps(&t.keeps))
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                format!("  @line {} sites [{list}]", line_of(*key))
+            })
+            .collect();
+        if !entries.is_empty() {
+            emitf("stmt-temp-frees:".into());
+            for entry in entries {
+                emitf(entry);
+            }
+        }
     }
 
     {

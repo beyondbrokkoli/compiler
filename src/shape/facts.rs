@@ -38,6 +38,12 @@ impl DoExitFree {
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct TempFree {
+    pub site: usize,
+    pub keeps: Vec<Keep>,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TagSrc {
     If(NodeId),
@@ -172,7 +178,7 @@ pub struct ShapeFacts {
     pub free_keeps: BTreeMap<NodeId, Vec<Keep>>,
     pub do_exit_frees: BTreeMap<(NodeId, u8), Vec<DoExitFree>>,
     pub root_exit_frees: Vec<DoExitFree>,
-    pub stmt_temp_frees: BTreeMap<NodeId, Vec<usize>>,
+    pub stmt_temp_frees: BTreeMap<NodeId, Vec<TempFree>>,
     pub cond_temp_frees: BTreeMap<NodeId, Vec<usize>>,
     pub arm_temp_frees: BTreeMap<NodeId, Vec<usize>>,
     pub ret_path_frees: BTreeMap<NodeId, Vec<DoExitFree>>,

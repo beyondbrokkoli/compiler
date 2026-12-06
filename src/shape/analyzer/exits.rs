@@ -286,8 +286,13 @@ impl Analyzer {
             let mut sites = Vec::new();
             self.collect_temp_sites(v, Fate::Escapes, &mut sites);
             self.prune_deepfree_children(&mut sites);
-            if !sites.is_empty() {
-                self.own.stmt_temp_frees.insert(stmt, sites);
+            let unique: BTreeSet<usize> = sites.into_iter().collect();
+            if !unique.is_empty() {
+                let temps: Vec<super::facts::TempFree> = unique
+                    .into_iter()
+                    .map(|site| self.temp_free_for(site))
+                    .collect();
+                self.own.stmt_temp_frees.insert(stmt, temps);
             }
         }
     }
@@ -339,35 +344,27 @@ impl Analyzer {
         sites.retain(|s| !children.contains(s));
     }
 
+    pub(super) fn temp_free_for(&mut self, site: usize) -> super::facts::TempFree {
+        let harm = self.harm_set(site);
+        let mut keeps: Vec<super::facts::Keep> = borrowers_of(
+            &self.walk.scopes,
+            &harm,
+            self.walk.scopes.len(),
+            usize::MAX,
+            "",
+        )
+        .into_iter()
+        .map(super::facts::Keep::Name)
+        .collect();
+        let (spare, _) = self.housed_in_release(site);
+        keeps.extend(spare.iter().map(|&g| super::facts::Keep::Ghost(g)));
+        self.mark_claimed(site, &keeps);
+        super::facts::TempFree { site, keeps }
+    }
+
     pub(super) fn plan_stmt_temp_frees(&mut self, stmts: &[Stmt]) {
         for s in stmts {
-            let mut sites = Vec::new();
             match s {
-                Stmt::Print { exprs, .. } => {
-                    for e in exprs {
-                        self.collect_temp_sites(e, Fate::Dies, &mut sites);
-                    }
-                }
-                Stmt::Expr { expr, .. } => {
-                    self.collect_temp_sites(expr, Fate::Dies, &mut sites);
-                }
-                Stmt::LocalDecl { exprs, .. } => {
-                    for e in exprs {
-                        self.collect_temp_sites(e, Fate::Escapes, &mut sites);
-                    }
-                }
-                Stmt::Assignment { expr, .. } => {
-                    self.collect_temp_sites(expr, Fate::Escapes, &mut sites);
-                }
-                Stmt::IndexAssign {
-                    obj, key, value, ..
-                } => {
-                    self.collect_temp_sites(obj, Fate::Dies, &mut sites);
-                    self.collect_temp_sites(key, Fate::Dies, &mut sites);
-                    self.collect_temp_sites(value, Fate::Escapes, &mut sites);
-                }
-                Stmt::Return { .. } => {}
-                Stmt::Break { .. } => {}
                 Stmt::While {
                     condition, body, ..
                 } => {
@@ -385,12 +382,7 @@ impl Analyzer {
                     self.plan_stmt_temp_frees(then_body);
                     self.plan_stmt_temp_frees(else_body);
                 }
-            }
-            if !sites.is_empty() {
-                self.prune_deepfree_children(&mut sites);
-                if !sites.is_empty() {
-                    self.own.stmt_temp_frees.insert(s.id(), sites);
-                }
+                _ => {}
             }
             self.plan_fn_bodies_in_stmt(s);
             self.plan_arm_temp_frees_in_stmt(s);

@@ -411,12 +411,22 @@ impl Analyzer {
         for (_, d) in lineage.values_mut() {
             *d += 1;
         }
-        if let Expr::Identifier { name, .. } = obj {
-            for &s in &sites {
-                if !is_root(&s) {
-                    lineage.entry(s).or_insert((name.clone(), 1));
+        match obj {
+            Expr::Identifier { name, .. } => {
+                for &s in &sites {
+                    if !is_root(&s) {
+                        lineage.entry(s).or_insert((name.clone(), 1));
+                    }
                 }
             }
+            Expr::TableCtor { .. } => {
+                for &s in &sites {
+                    if !is_root(&s) {
+                        lineage.entry(s).or_insert((format!("anon${s}"), 1));
+                    }
+                }
+            }
+            _ => {}
         }
         let aliases = if lineage.is_empty() || value_kind(&r) || matches!(r, Conflict) {
             BTreeSet::new()

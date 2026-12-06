@@ -43,7 +43,52 @@ impl Analyzer {
     pub(super) fn walk_stmt(&mut self, rec: Gate, stmt: &Stmt) -> Result<(), ShapeError> {
         omni::note_stmt(stmt.loc().line as usize);
         self.sever_creation_captures(rec, stmt);
-        self.walk_stmt_inner(rec, stmt)
+        self.walk_stmt_inner(rec, stmt)?;
+        self.plan_stmt_temps_now(stmt);
+        Ok(())
+    }
+
+    fn plan_stmt_temps_now(&mut self, stmt: &Stmt) {
+        let mut sites = Vec::new();
+        match stmt {
+            Stmt::Print { exprs, .. } => {
+                for e in exprs {
+                    self.collect_temp_sites(e, super::exits::Fate::Dies, &mut sites);
+                }
+            }
+            Stmt::Expr { expr, .. } => {
+                self.collect_temp_sites(expr, super::exits::Fate::Dies, &mut sites);
+            }
+            Stmt::LocalDecl { exprs, .. } => {
+                for e in exprs {
+                    self.collect_temp_sites(e, super::exits::Fate::Escapes, &mut sites);
+                }
+            }
+            Stmt::Assignment { expr, .. } => {
+                self.collect_temp_sites(expr, super::exits::Fate::Escapes, &mut sites);
+            }
+            Stmt::IndexAssign {
+                obj, key, value, ..
+            } => {
+                self.collect_temp_sites(obj, super::exits::Fate::Dies, &mut sites);
+                self.collect_temp_sites(key, super::exits::Fate::Dies, &mut sites);
+                self.collect_temp_sites(value, super::exits::Fate::Escapes, &mut sites);
+            }
+            _ => {}
+        }
+        if sites.is_empty() {
+            return;
+        }
+        self.prune_deepfree_children(&mut sites);
+        let unique: BTreeSet<usize> = sites.into_iter().collect();
+        if unique.is_empty() {
+            return;
+        }
+        let temps: Vec<super::facts::TempFree> = unique
+            .into_iter()
+            .map(|site| self.temp_free_for(site))
+            .collect();
+        self.own.stmt_temp_frees.insert(stmt.id(), temps);
     }
 
     fn walk_stmt_inner(&mut self, rec: Gate, stmt: &Stmt) -> Result<(), ShapeError> {

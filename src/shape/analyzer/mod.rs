@@ -209,7 +209,7 @@ struct OwnershipState {
     free_keeps: BTreeMap<NodeId, Vec<super::facts::Keep>>,
     do_exit_frees: BTreeMap<(NodeId, u8), Vec<super::facts::DoExitFree>>,
     root_exit_frees: Vec<super::facts::DoExitFree>,
-    stmt_temp_frees: BTreeMap<NodeId, Vec<usize>>,
+    stmt_temp_frees: BTreeMap<NodeId, Vec<super::facts::TempFree>>,
     cond_temp_frees: BTreeMap<NodeId, Vec<usize>>,
     arm_temp_frees: BTreeMap<NodeId, Vec<usize>>,
     ret_path_frees: BTreeMap<NodeId, Vec<super::facts::DoExitFree>>,
