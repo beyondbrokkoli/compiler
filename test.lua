@@ -15,6 +15,18 @@
 -- written first. A case without a .want is a probe: the rig observes
 -- and reports, and the gate stays green while you explore.
 --
+-- Two things the gate will not grade, both Card 1. An ice — the
+-- compiler aborting (exit >= 128, or a stderr carrying Rust's
+-- "panicked at") — is its own verdict, red on every lane and on probes
+-- too: an aborting case cannot be green, and --freeze dies on it
+-- instead of pinning the crash. A refusal pattern may not be empty:
+-- it would match anything. And the tree is guarded against the binary
+-- it runs: with no ALM_BIN set, a source of the binary (src/,
+-- crates/alm-abi, crates/alm-driver, the manifests) newer than the
+-- binary, or a file under crates/alm-rt newer than
+-- target/release/libalm_rt.a, is a config error naming
+-- cargo build --release --workspace.
+--
 -- The matrix: every case runs on every surface — 32 toggle
 -- combinations (the five independent flags) plus the two compat
 -- presets = 34 lanes. A .want may trim: `matrix: minimal` = default +
@@ -63,7 +75,7 @@ if not ALM then
     if f then f:close() ALM = ROOT .. "/" .. p break end
   end
 end
-if not ALM then die("no alm binary — run cargo build, or set ALM_BIN") end
+if not ALM then die("no alm binary — run cargo build --release --workspace, or set ALM_BIN") end
 
 local LUA54 = os.getenv("LUA54") or "lua5.4"
 local LUAJIT = os.getenv("LUAJIT") or "luajit"
@@ -174,6 +186,12 @@ end
 local function alm_check(src, flags)
   local r = exec(ROOT, alm_cmd(flags) .. " " .. shq(src))
   if r.code == 0 then return { kind = "accept" } end
+  -- an abort is not a refusal (Card 1a): a signal death, or any stderr
+  -- carrying Rust's panic header, is its own verdict — a crashed
+  -- compiler satisfies no refuse pin
+  if r.code >= 128 or r.err:find("panicked at", 1, true) then
+    return { kind = "ice", err = r.err, code = r.code }
+  end
   return { kind = "refuse", err = r.err }
 end
 
@@ -291,6 +309,8 @@ local function load_want(name)
         else
           local p = rest:match("^refuse%s+/(.*)/$")
           if not p then bad() end
+          if p == "" then die(name .. ".want line " .. ln
+            .. ": empty refusal pattern — it would match anything") end
           w.alm, w.alm_pat = "refuse", p
         end
       elseif key == "exe" then
@@ -328,6 +348,7 @@ end
 -- ---------------------------------------------------------------- observe
 
 local function verdict_of(check, run, pair, entries, combo, check_only, prefer)
+  if check.kind == "ice" then return "ice" end
   if check.kind == "refuse" then return "refuse" end
   if check_only then return "accept?" end
   if run.kind ~= "ran" then return run.kind end
@@ -401,6 +422,19 @@ end
 
 local function judge(want, obs, check_only, add, note)
   local d = obs.details[1]
+
+  -- an ICE is its own verdict, red wherever it appears (Card 1a): the
+  -- pin checks below grade expectations, and a crashed compiler
+  -- satisfies none of them meaningfully — the ice report is the story
+  local iced
+  for _, dt in ipairs(obs.details) do
+    if dt.check.kind == "ice" then
+      iced = true
+      add("ICE on lane [" .. dt.combo.label .. "] (exit " .. (dt.check.code or "?")
+        .. "):\n" .. dt.check.err)
+    end
+  end
+  if iced then return end
 
   if want.alm == "accept" and d.check.kind ~= "accept" then
     add("alm: accept — the compile refused:\n" .. d.check.err)
@@ -529,8 +563,19 @@ local function freeze_text(src, entries)
   local d = obs.details[1]
   local w = {}
 
+  -- --freeze pins observations, never a crash (Card 1a): an aborting
+  -- compile cannot be frozen, and a refusal whose stderr carries no
+  -- message would mint an empty pattern, which matches anything
+  if d.check.kind == "ice" then
+    die("freeze: the compiler ICEd (exit " .. (d.check.code or "?")
+      .. ") — an aborting case cannot be frozen:\n" .. d.check.err)
+  end
   if d.check.kind == "refuse" then
-    w[#w + 1] = "alm: refuse /" .. pat(diag_core(d.check.err)) .. "/"
+    local msg = diag_core(d.check.err)
+    if msg == "" then
+      die("freeze: the refusal carries no message — an empty refusal pattern would match anything")
+    end
+    w[#w + 1] = "alm: refuse /" .. pat(msg) .. "/"
   else
     w[#w + 1] = "alm: accept"
     local run = alm_run(src, {}, SCRATCH .. "/__freeze")
@@ -621,6 +666,60 @@ end
 HAVE54 = installed(LUA54)
 HAVEJIT = installed(LUAJIT)
 
+-- Card 1b: the stale-build guard. The rig grades whatever binary it
+-- finds; a tree newer than that binary means the gate would grade a
+-- build that is not this tree (STATUS 5.2 — a bare cargo build or
+-- check touches neither the binary nor the runtime, and the gate runs
+-- the stale ones green). Two faces, because the linking splits them:
+-- target/release/alm is crates/alm-driver's bin over the alm library
+-- and alm-abi, and it never embeds the runtime — libalm_rt.a is
+-- linked by path at every --exe — so a runtime-only change rebuilds
+-- the .a without relinking the binary (measured: cargo recompiled
+-- alm-rt and left the binary's mtime alone). The binary's own sources
+-- are guarded against the binary; crates/alm-rt is guarded against
+-- libalm_rt.a. ALM_BIN opts out: whoever names the binary owns its
+-- freshness. --list skips the guard: it runs nothing.
+if not os.getenv("ALM_BIN") then
+  local function newer_than(paths, expr)
+    local f = io.popen("cd " .. shq(ROOT) .. " && find " .. paths .. " " .. expr
+      .. " -print 2>/dev/null")
+    local out = {}
+    if f then
+      for line in f:lines() do out[#out + 1] = line end
+      f:close()
+    end
+    return out
+  end
+  local bin_stale = newer_than("src crates/alm-driver crates/alm-abi Cargo.toml Cargo.lock",
+    "\\( -name '*.rs' -o -name 'Cargo.toml' -o -name 'Cargo.lock' \\) -newer " .. shq(ALM))
+  local rtlib = ROOT .. "/target/release/libalm_rt.a"
+  local rtf = io.open(rtlib, "r")
+  if not rtf then
+    die("no target/release/libalm_rt.a — run cargo build --release --workspace, or set ALM_BIN")
+  end
+  rtf:close()
+  local rt_stale = newer_than("crates/alm-rt", "-type f -newer " .. shq(rtlib))
+  local function summarize(list)
+    local head = {}
+    for i = 1, math.min(3, #list) do head[i] = list[i] end
+    return #list .. " file" .. (#list == 1 and "" or "s") .. " ("
+      .. table.concat(head, ", ") .. (#list > 3 and ", …)" or ")")
+  end
+  local msgs = {}
+  if #bin_stale > 0 then
+    msgs[#msgs + 1] = "the tree is newer than " .. ALM .. " — " .. summarize(bin_stale)
+  end
+  if #rt_stale > 0 then
+    msgs[#msgs + 1] = "crates/alm-rt is newer than target/release/libalm_rt.a — "
+      .. summarize(rt_stale)
+  end
+  if #msgs > 0 then
+    die(table.concat(msgs, "\n")
+      .. "\nthe gate would grade a build that is not this tree — run: "
+      .. "cargo build --release --workspace (or set ALM_BIN)")
+  end
+end
+
 if freeze_name then
   for _, n in ipairs(names) do
     local want_path = CASES .. "/" .. n .. ".want"
@@ -659,10 +758,14 @@ for _, n in ipairs(names) do
   local problems, notes = {}, {}
   local add = function(s) problems[#problems + 1] = s end
   local note = function(s) notes[#notes + 1] = s end
+  local probe_ice = {}
   if want then
     judge(want, obs, check_only, add, note)
   else
     probes = probes + 1
+    for _, dt in ipairs(obs.details) do
+      if dt.check.kind == "ice" then probe_ice[#probe_ice + 1] = dt end
+    end
   end
 
   for _, dt in ipairs(obs.details) do
@@ -684,7 +787,15 @@ for _, n in ipairs(names) do
       print("        " .. (p:gsub("\n", "\n        ")))
     end
   elseif not want then
-    print("        ↑ freeze with: lua test.lua --freeze " .. n)
+    if #probe_ice > 0 then
+      fails = fails + 1 -- an aborting case cannot be green, even as a probe (Card 1a)
+      local dt = probe_ice[1]
+      print("        ICE on " .. #probe_ice .. " of " .. #obs.details .. " lanes (exit "
+        .. (dt.check.code or "?") .. "):")
+      print("        " .. (dt.check.err:gsub("\n", "\n        ")))
+    else
+      print("        ↑ freeze with: lua test.lua --freeze " .. n)
+    end
   end
   for _, note in ipairs(notes) do
     print("        · " .. note)
