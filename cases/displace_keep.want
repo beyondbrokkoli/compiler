@@ -1,0 +1,4 @@
+alm: accept
+exe: out /1/
+lua54: fails /attempt to index a nil value %(local 'r'%)/
+luajit: fails /attempt to index local 'r' %(a nil value%)/

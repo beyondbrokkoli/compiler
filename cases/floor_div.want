@@ -1,0 +1,4 @@
+alm: accept
+exe: out /3/
+lua54: out /3/
+luajit: fails /unexpected symbol near '/'/

@@ -1,0 +1,4 @@
+alm: accept
+exe: fatal /alm fatal: store through a released row — its housing was already overwritten/
+lua54: fails /attempt to index a nil value %(local 'r'%)/
+luajit: fails /attempt to index local 'r' %(a nil value%)/

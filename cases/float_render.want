@@ -1,0 +1,5 @@
+alm: accept
+pair: split
+exe: out /0%.30000000000000004/
+lua54: out /0%.3/
+luajit: out /0%.3/
