@@ -1,0 +1,8 @@
+# Card 2 companion: a second read of a displaced row stays refused.
+# The row the slot housed was displaced by the store; the new read is a
+# different row, but the walk cannot prove r dead before s is born, and
+# the single-owner law refuses instead. Do not widen: this refusal is
+# correct (it is not the two-fields defect — different constant keys
+# over a live housing are the case Card 2 opened).
+alm: refuse /the row read into 's' is already owned by 'r'/
+stable: refuse

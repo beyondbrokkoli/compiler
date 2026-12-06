@@ -1,1 +1,5 @@
-alm: refuse /the row read into 's' is already owned by 'r' — one row has exactly one owning binding; read it through 'r' instead/
+alm: accept
+exe: agree
+pair: agree
+lua54: out //
+luajit: out //

@@ -179,9 +179,29 @@ struct LatticeState {
     unknowns: constraints::UnknownStore,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum GhostKey {
+    Int(i64),
+    Str(String),
+}
+
 struct GhostMint {
     bases: BTreeSet<usize>,
-    key: Option<i64>,
+    key: Option<GhostKey>,
+}
+
+/// Can two ghost keys name the same cell? Equal constants meet; Int and
+/// Str lanes are disjoint storage; a dynamic key (None) could be anything,
+/// so it answers true against everything.
+pub(super) fn ghost_key_eq(a: &Option<GhostKey>, b: &Option<GhostKey>) -> bool {
+    match (a, b) {
+        (Some(x), Some(y)) => match (x, y) {
+            (GhostKey::Int(i), GhostKey::Int(j)) => i == j,
+            (GhostKey::Str(s), GhostKey::Str(t)) => s == t,
+            (GhostKey::Int(_), GhostKey::Str(_)) | (GhostKey::Str(_), GhostKey::Int(_)) => false,
+        },
+        _ => true,
+    }
 }
 
 struct OwnershipState {

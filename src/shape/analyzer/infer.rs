@@ -304,6 +304,7 @@ impl Analyzer {
         obj: &Expr,
         base: (Ty, BTreeSet<usize>, RowLineage),
         key: Option<(&Expr, &Ty)>,
+        field: Option<&str>,
     ) -> Result<(Ty, BTreeSet<usize>, RowLineage), ShapeError> {
         let (t, sites, mut lineage) = base;
         if !matches!(t, Tbl(_)) {
@@ -331,7 +332,15 @@ impl Analyzer {
         if let Some((key, kt)) = key {
             self.pin_int_use(rec, key, kt);
         }
-        let const_key = key.and_then(|(k, _)| const_key_value(k, self.surface.index_base()));
+        let const_key = if let Some(field) = field {
+            Some(GhostKey::Str(field.to_string()))
+        } else {
+            match key.map(|(k, _)| k) {
+                Some(Expr::String { value, .. }) => Some(GhostKey::Str(value.clone())),
+                Some(k) => const_key_value(k, self.surface.index_base()).map(GhostKey::Int),
+                None => None,
+            }
+        };
         let claimed_rows: BTreeSet<usize> = self
             .lattice
             .claimed_ghosts
@@ -366,7 +375,10 @@ impl Analyzer {
                     })
                 })
             };
-            let k = const_key;
+            let k = const_key.as_ref().and_then(|g| match g {
+                GhostKey::Int(i) => Some(*i),
+                GhostKey::Str(_) => None,
+            });
             for &s in &sites {
                 if !is_root(&s) && slot_claimed(s, k) {
                     return Err(err());
@@ -424,10 +436,10 @@ impl Analyzer {
                 ghost,
                 GhostMint {
                     bases,
-                    key: const_key,
+                    key: const_key.clone(),
                 },
             );
-            if let Some(k) = const_key {
+            if let Some(GhostKey::Int(k)) = const_key {
                 let real: Vec<usize> = sites
                     .iter()
                     .copied()
@@ -643,7 +655,7 @@ impl Analyzer {
                     return Ok((Conflict, BTreeSet::new(), BTreeMap::new()));
                 }
                 let base = self.infer_expr(rec, obj)?;
-                self.infer_cell_read(rec, expr, obj, base, Some((key.as_ref(), &kt)))
+                self.infer_cell_read(rec, expr, obj, base, Some((key.as_ref(), &kt)), None)
             }
             Expr::Identifier { name, .. } => {
                 let (depth, bind) = self.resolve(name)?;
@@ -731,9 +743,9 @@ impl Analyzer {
             Expr::SysExecCount { .. } => Ok((Int, BTreeSet::new(), BTreeMap::new())),
             Expr::FfiModule { .. } => Ok((Ffi, BTreeSet::new(), BTreeMap::new())),
             Expr::AsyncModule { .. } => Ok((Async, BTreeSet::new(), BTreeMap::new())),
-            Expr::Field { obj, .. } => {
+            Expr::Field { obj, name, .. } => {
                 let base = self.infer_expr(rec, obj)?;
-                self.infer_cell_read(rec, expr, obj, base, None)
+                self.infer_cell_read(rec, expr, obj, base, None, Some(name))
             }
             Expr::Function { .. } => Ok((Pending, BTreeSet::new(), BTreeMap::new())),
             Expr::Call { callee, args, .. } => {

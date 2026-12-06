@@ -287,7 +287,9 @@ impl Analyzer {
             self.lattice.ghost_mints.get(&a),
             self.lattice.ghost_mints.get(&b),
         ) {
-            (Some(ma), Some(mb)) => ma.key == mb.key && !ma.bases.is_disjoint(&mb.bases),
+            (Some(ma), Some(mb)) => {
+                super::ghost_key_eq(&ma.key, &mb.key) && !ma.bases.is_disjoint(&mb.bases)
+            }
             _ => false,
         }
     }
@@ -303,8 +305,9 @@ impl Analyzer {
         let Some(mint) = self.lattice.ghost_mints.get(&g) else {
             return false;
         };
-        let key_ok = match (key, mint.key) {
-            (Some(k), Some(mk)) => k == mk,
+        let key_ok = match (key, &mint.key) {
+            (Some(k), Some(GhostKey::Int(mk))) => k == *mk,
+            (Some(_), Some(GhostKey::Str(_))) => false,
             (Some(_), None) | (None, _) => true,
         };
         mint.bases.iter().any(|b| {
