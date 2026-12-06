@@ -1,0 +1,30 @@
+# Card 9 · S9.7b — the captured-borrower double free: the audit's pin.
+# y borrows x[0]'s row; g captures y; at exit the program prints right
+# and dies with DOUBLE FREE of AlmTable header. The audit (this card's
+# commit) determined the owning layer: not a missing detach-mark and
+# not exits.rs's planning — the lowerer's captured binding box. A
+# captured row binding is boxed into a cell table created with
+# contains_tables set and its row stored as an OwnedRow lane, so the
+# cell claims a row whose housing is x; the cell pass's plain free
+# tree-walks the cell and frees the row a second time after x's own
+# tree did. Measured family at this commit, all one root cause: the
+# Index source (this case), the ret-read dual (local r = g(a) then a
+# closure over r), the Identifier chain (y2 = y then a closure over
+# y2), the captured callee param, and the rebind after capture (the
+# cell's store displaces the housed row — freed again by x's tree).
+# The captured borrower + displacement shape is accidentally clean
+# today: the store's keep spares and marks the row detached and the
+# cell's owning walk frees it exactly once — so a non-owning cell flag
+# without an unboxed release lane would trade this double free for a
+# leak. The fix's shape (borrower cells non-owning + the release and
+# plain lanes unboxing through the cell's slot, the classification
+# covering all four source kinds) is recorded for the lead; the
+# ownership model is a ruling-sized decision, not a card-sized patch.
+# Default-lane facts. The compile accepts, the exe prints 1 and dies
+# with the double free at exit, and the Luas fail earlier on their own
+# nil upvalue indexing — they cannot arbitrate (pair-none on every
+# lane, no split pin applies).
+alm: accept
+exe: fatal /alm fatal: DOUBLE FREE of AlmTable header/
+lua54: fails /attempt to index a nil value %(upvalue 'y'%)/
+luajit: fails /attempt to index upvalue 'y' %(a nil value%)/
