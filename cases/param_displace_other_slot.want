@@ -1,0 +1,18 @@
+# Card 5 companion — the refusal's precision guard.
+# The callee displaces slot 0 of the record passed to it; s borrows the
+# row in slot 1. The call-site refusal must not fire — the displaced
+# cell is not the borrowed cell — and it does not: the displaced keys
+# ride the per-literal fact and the borrower scan is key-aware (the
+# same predicate the displacement-keep planner uses). A slot-blind
+# refusal would reject this program; the pin holds the line.
+# The exe prints 2; the Luas print nil — real Lua indexes a[1] as the
+# second row and reads s[0] absent, which renders nil there and 0 in
+# alm under --index-base=1 — the base0-rows law separates the surfaces
+# on the default lane, zero-render-absent everywhere else. Both are
+# catalogued; no unnamed split.
+alm: accept
+exe: out /2/
+split: base0-rows
+pair: agree
+lua54: out /nil/
+luajit: out /nil/

@@ -1,4 +1,28 @@
-alm: accept
-exe: fatal /alm fatal: store through a released row — its housing was already overwritten/
+# Card 5 · S9 stopgap — the call-site displacement refusal.
+# The proof is caller-local plus one per-literal fact: the walk records,
+# at each function literal, which params and upvalues displace cells
+# (with the displaced keys), and at a call site whose argument feeds a
+# displaced param it scans the live scopes for a binding whose ghost
+# claims a displaced cell. No caller-to-callee dataflow: the callee's
+# fact is recorded at its own body walk, and the borrower scan is the
+# displacement-keep planner's own predicate re-pointed at the call site.
+# Only unconditional stores are recorded — a store inside an if/while
+# arm is never recorded — so this refusal cannot become a false refusal
+# on a callee whose store may not fire (measured: the gated store that
+# skips runs clean; the gated store that fires stays a runtime fatal).
+# This replaces the runtime fatal for this shape. The returned-row
+# sibling (fn_read_panic) does not flip: a row read through an
+# alias-free param mints no ghost, so the caller's binding carries no
+# borrow context for the scan to find — that is Card 6's dual, and the
+# exe fatal stays pinned there. Card 6 makes the displacement walk see
+# per-call param aliases; this refusal then flips to accept.
+#
+# Default-lane message (verbatim):
+#   'f' displaces its parameter 't' — the row read into 'r' is housed
+#   in the record passed to it and the callee cannot spare it
+# The refusal is lane-stable (34/34 lanes): the displaced keys and the
+# ghost mint keys shift together under --index-base=1.
+stable: refuse
+alm: refuse /'f' displaces its parameter 't' — the row read into 'r' is housed in the record passed to it and the callee cannot spare it/
 lua54: fails /attempt to index a nil value %(local 'r'%)/
 luajit: fails /attempt to index local 'r' %(a nil value%)/

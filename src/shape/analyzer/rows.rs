@@ -327,14 +327,12 @@ impl Analyzer {
             .any(|g| self.lattice.detached_ghosts.contains(g))
     }
 
-    pub(super) fn plan_displacement_keep(
-        &mut self,
-        rec: Gate,
-        stmt: &Stmt,
-        obj: &Expr,
-        key: &Expr,
+    pub(super) fn cell_borrowers(
+        &self,
         obj_sites: &BTreeSet<usize>,
-    ) {
+        keys: impl IntoIterator<Item = Option<i64>> + Clone,
+        skip: Option<&str>,
+    ) -> (Vec<String>, Vec<usize>) {
         let targets: Vec<usize> = obj_sites
             .iter()
             .copied()
@@ -342,12 +340,8 @@ impl Analyzer {
             .collect();
         let obj_ghosts: Vec<usize> = obj_sites.iter().copied().filter(is_ghost).collect();
         if targets.is_empty() && obj_ghosts.is_empty() {
-            return;
+            return (Vec::new(), Vec::new());
         }
-        let key_const = const_key_value(key, self.surface.index_base());
-        let base_name = get_base_identifier(obj);
-        let mut borrowers: Vec<String> = Vec::new();
-        let mut detached: Vec<usize> = Vec::new();
         let held: BTreeSet<usize> = self
             .walk
             .scopes
@@ -359,16 +353,22 @@ impl Analyzer {
             .flat_map(|(_, ts)| ts.shape.aliases.iter().copied())
             .filter(is_ghost)
             .collect();
+        let mut borrowers: Vec<String> = Vec::new();
+        let mut hits: Vec<usize> = Vec::new();
         for scope in &self.walk.scopes {
             for (n, ts) in scope {
-                if base_name.is_some_and(|b| b == n) || value_kind(&ts.shape.ty) {
+                if skip.is_some_and(|b| b == n) || value_kind(&ts.shape.ty) {
                     continue;
                 }
                 let mut hit = false;
                 for &g in ts.shape.aliases.iter().filter(|s| is_ghost(s)) {
-                    if self.ghost_borrows_cell(g, &targets, &obj_ghosts, &held, key_const) {
+                    if keys
+                        .clone()
+                        .into_iter()
+                        .any(|k| self.ghost_borrows_cell(g, &targets, &obj_ghosts, &held, k))
+                    {
                         hit = true;
-                        detached.push(g);
+                        hits.push(g);
                     }
                 }
                 if hit && !borrowers.contains(n) {
@@ -376,6 +376,21 @@ impl Analyzer {
                 }
             }
         }
+        (borrowers, hits)
+    }
+
+    pub(super) fn plan_displacement_keep(
+        &mut self,
+        rec: Gate,
+        stmt: &Stmt,
+        obj: &Expr,
+        key: &Expr,
+        obj_sites: &BTreeSet<usize>,
+    ) {
+        let key_const = const_key_value(key, self.surface.index_base());
+        let base_name = get_base_identifier(obj);
+        let (borrowers, detached) =
+            self.cell_borrowers(obj_sites, [key_const], base_name.map(|s| s.as_str()));
         if borrowers.is_empty() {
             return;
         }

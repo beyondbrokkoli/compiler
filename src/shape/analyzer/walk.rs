@@ -91,6 +91,46 @@ impl Analyzer {
         self.own.stmt_temp_frees.insert(stmt.id(), temps);
     }
 
+    fn record_displaced_base(&mut self, obj: &Expr, key: &Expr) {
+        let Expr::Identifier { name, .. } = obj else {
+            return;
+        };
+        let Some((fn_ptr, is_param)) = self
+            .fn_walk
+            .last()
+            .map(|(p, ps)| (*p, ps.iter().any(|x| x == name)))
+        else {
+            return;
+        };
+        if self.walk.arm_depth > 0 {
+            return;
+        }
+        let key_val = const_key_value(key, self.surface.index_base());
+        if is_param {
+            self.fn_displace_params
+                .entry(fn_ptr)
+                .or_default()
+                .entry(name.clone())
+                .or_default()
+                .insert(key_val);
+            return;
+        }
+        let upval = self.fn_scope_entries.last().is_some_and(|&entry| {
+            self.walk.scopes.len() > entry
+                && self.walk.scopes[..entry]
+                    .iter()
+                    .any(|s| s.contains_key(name))
+        });
+        if upval {
+            self.fn_displace_upvals
+                .entry(fn_ptr)
+                .or_default()
+                .entry(name.clone())
+                .or_default()
+                .insert(key_val);
+        }
+    }
+
     fn walk_stmt_inner(&mut self, rec: Gate, stmt: &Stmt) -> Result<(), ShapeError> {
         match stmt {
             Stmt::LocalDecl { names, exprs, .. } => {
@@ -750,6 +790,7 @@ impl Analyzer {
 
                 if matches!(vt, Tbl(_)) {
                     self.plan_displacement_keep(rec, stmt, obj, key, &obj_sites);
+                    self.record_displaced_base(obj, key);
                 }
             }
 
@@ -773,10 +814,12 @@ impl Analyzer {
                 loop {
                     self.walk.scopes = head.clone();
                     self.check_uses(rec, condition)?;
+                    self.walk.arm_depth += 1;
                     self.with_scope(|an| {
                         an.walk_stmts(rec, body);
                         an.decide_scope_exit(rec, scope_key)
                     })?;
+                    self.walk.arm_depth -= 1;
                     let latch = self.walk.scopes.clone();
                     let mut merged = entry.clone();
                     merge_table_scopes(&mut merged, &head, &latch);
@@ -814,16 +857,20 @@ impl Analyzer {
                 self.pin_bool_use(rec, condition, &cty);
                 self.check_uses(rec, condition)?;
                 let snapshot = self.walk.scopes.clone();
+                self.walk.arm_depth += 1;
                 self.with_scope(|an| {
                     an.walk_stmts(rec, then_body);
                     an.decide_scope_exit(rec, (stmt.id(), 0))
                 })?;
+                self.walk.arm_depth -= 1;
                 let then_exit = self.walk.scopes.clone();
                 self.walk.scopes = snapshot;
+                self.walk.arm_depth += 1;
                 self.with_scope(|an| {
                     an.walk_stmts(rec, else_body);
                     an.decide_scope_exit(rec, (stmt.id(), 1))
                 })?;
+                self.walk.arm_depth -= 1;
                 let else_exit = self.walk.scopes.clone();
                 merge_table_scopes(&mut self.walk.scopes, &then_exit, &else_exit);
                 for depth in 0..self.walk.scopes.len() {

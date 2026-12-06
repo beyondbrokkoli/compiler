@@ -91,6 +91,7 @@ type Scope = BTreeMap<String, Binding>;
 struct WalkState {
     scopes: Vec<Scope>,
     changed: bool,
+    arm_depth: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -369,6 +370,8 @@ struct Analyzer {
     fn_store_params: BTreeMap<NodeId, BTreeSet<String>>,
     fn_param_sites: BTreeSet<usize>,
     fn_moved_params: BTreeMap<NodeId, BTreeSet<String>>,
+    fn_displace_params: BTreeMap<NodeId, BTreeMap<String, BTreeSet<Option<i64>>>>,
+    fn_displace_upvals: BTreeMap<NodeId, BTreeMap<String, BTreeSet<Option<i64>>>>,
     fn_ret_params: BTreeMap<NodeId, BTreeSet<usize>>,
     fn_ret_reach: BTreeMap<NodeId, BTreeSet<usize>>,
     fn_ret_reaches: Vec<BTreeSet<usize>>,
@@ -396,6 +399,7 @@ pub fn analyze(ctx: &AnalysisContext<'_>, walk_pins: bool, surface: &Surface) ->
         walk: WalkState {
             scopes: vec![boundary_root_scope()],
             changed: false,
+            arm_depth: 0,
         },
         ledger: Ledger {
             diagnostics: Vec::new(),
@@ -480,6 +484,8 @@ pub fn analyze(ctx: &AnalysisContext<'_>, walk_pins: bool, surface: &Surface) ->
         fn_store_params: BTreeMap::new(),
         fn_param_sites: BTreeSet::new(),
         fn_moved_params: BTreeMap::new(),
+        fn_displace_params: BTreeMap::new(),
+        fn_displace_upvals: BTreeMap::new(),
         fn_ret_params: BTreeMap::new(),
         fn_ret_reach: BTreeMap::new(),
         fn_ret_reaches: Vec::new(),

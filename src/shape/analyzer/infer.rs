@@ -297,6 +297,45 @@ impl Analyzer {
         ))))
     }
 
+    fn refuse_displaced_arg(
+        &self,
+        callee: &str,
+        param: &str,
+        arg: &str,
+        keys: &BTreeSet<Option<i64>>,
+    ) -> Result<(), ShapeError> {
+        let Ok((_, bind)) = self.resolve(arg) else {
+            return Ok(());
+        };
+        let (borrowers, _) = self.cell_borrowers(&bind.aliases, keys.iter().copied(), Some(arg));
+        let Some(b) = borrowers.first() else {
+            return Ok(());
+        };
+        Err(ShapeError(Diagnostic::lifetime(format!(
+            "'{callee}' displaces its parameter '{param}' — the row read into '{b}' is \
+             housed in the record passed to it and the callee cannot spare it"
+        ))))
+    }
+
+    fn refuse_displaced_upval(
+        &self,
+        callee: &str,
+        upval: &str,
+        keys: &BTreeSet<Option<i64>>,
+    ) -> Result<(), ShapeError> {
+        let Ok((_, bind)) = self.resolve(upval) else {
+            return Ok(());
+        };
+        let (borrowers, _) = self.cell_borrowers(&bind.aliases, keys.iter().copied(), Some(upval));
+        let Some(b) = borrowers.first() else {
+            return Ok(());
+        };
+        Err(ShapeError(Diagnostic::lifetime(format!(
+            "'{callee}' displaces cells of '{upval}' — the row read into '{b}' is \
+             housed there and the callee cannot spare it"
+        ))))
+    }
+
     fn infer_cell_read(
         &mut self,
         rec: Gate,
@@ -785,6 +824,7 @@ impl Analyzer {
                 let params = self.fn_params.get(&fn_ptr).cloned().unwrap_or_default();
                 let stored_params = self.fn_store_params.get(&fn_ptr).cloned();
                 let moved_params = self.fn_moved_params.get(&fn_ptr).cloned();
+                let displaced_params = self.fn_displace_params.get(&fn_ptr).cloned();
                 let ret_params = self.fn_ret_params.get(&fn_ptr).cloned();
                 let mut ret_pinned = false;
                 let mut ret_arg_sites: BTreeSet<usize> = BTreeSet::new();
@@ -818,6 +858,17 @@ impl Analyzer {
                                      boundary header)"
                                 ))));
                             }
+                        }
+                        if let Some(keys) = displaced_params
+                            .as_ref()
+                            .and_then(|m| params.get(i).and_then(|p| m.get(p)))
+                        {
+                            self.refuse_displaced_arg(
+                                name,
+                                params.get(i).map(|p| p.as_str()).unwrap_or(""),
+                                n,
+                                keys,
+                            )?;
                         }
                         if ret_params.as_ref().is_some_and(|r| r.contains(&i))
                             && let Ok((_, bind)) = self.resolve(n)
@@ -854,6 +905,11 @@ impl Analyzer {
                                 }
                             }
                         }
+                    }
+                }
+                if let Some(upvals) = self.fn_displace_upvals.get(&fn_ptr) {
+                    for (u, keys) in upvals {
+                        self.refuse_displaced_upval(name, u, keys)?;
                     }
                 }
                 if let Some(shape) = self.fn_ret_shapes.get(&fn_ptr) {
