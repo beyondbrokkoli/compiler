@@ -1,0 +1,14 @@
+# Card 2 · S12 — the 1-based twin of param_displace_cond_panic (the
+# card extends the twins to the corpus's two existing pair-none fatal
+# cases). Same shape, no constructor: the arm-gated store displaces
+# the row r holds and the use dies the released-row fatal on every
+# lane. lua5.4 and luajit print the intended answer (0 — the old row's
+# content survives on their side). The original's 0-based source can
+# never show its printed value (the Luas fail on nil indexing); this
+# twin is the lane that would catch a silent wrong answer there.
+# Padding row for the 0-based lanes, as in f1_arm_gated_twin.
+alm: accept
+exe: fatal /alm fatal: store through a released row — its housing was already overwritten/
+lua54: out /0/
+luajit: out /0/
+pair: agree

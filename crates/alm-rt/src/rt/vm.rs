@@ -290,5 +290,33 @@ pub(crate) unsafe fn free_tbl(t: *mut AlmTable, keeps: &[*mut AlmTable]) {
 
     unsafe {
         ptr::write_volatile(&mut tbl.data, ptr::null_mut());
+        ptr::write_volatile(&mut tbl.sparse_map, ptr::null_mut());
+    }
+
+    // S12 · the net's quarantine (D4 ruled: unbounded, under the
+    // oracle's own switch). The header is poisoned above (esize =
+    // FREE_POISON_ESIZE), but the Box drop at scope end hands its 56
+    // bytes back to malloc, and the next table constructor revalidates
+    // the chunk as its own header — a use of the released row then
+    // reads or writes the *new* table silently (STATUS 5.3 F1: four
+    // shape families, every loud fatal in the corpus one `local z =
+    // {…}` away from a silent wrong answer). When the leak oracle is
+    // armed, the poisoned header never returns to malloc, so no future
+    // constructor can revalidate the chunk: every face checks esize
+    // before it touches anything else, and a use of a released row
+    // dies on every shape in F1. ALLOC_COUNT was decremented before
+    // validation, so the deliberate leak is invisible to the leak
+    // oracle. Cost: 64 bytes per freed table for the process life,
+    // oracle mode only.
+    //
+    // The oracle's switch, measured: the operating leak oracle is
+    // exit_report (alm_tenant.c), installed by install_exit_report on
+    // the first successful vx_exec_register — not alm_tbl_new's
+    // `id == -1` atexit(alm_leak_check), which is the
+    // registration-failed path (cards.md Card 2 named that line; the
+    // correction is measured — an exe run registers as slot 0).
+    // Armed therefore means: an exec registered on this thread at all.
+    if current_exec_id() != EXEC_UNREGISTERED {
+        std::mem::forget(tbl);
     }
 }

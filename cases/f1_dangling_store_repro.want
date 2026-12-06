@@ -1,0 +1,30 @@
+# Card 2 · S12 — the net's quarantine, repro 4 of 4 (F1's fourth
+# family, the silent write). The arm-gated displacement, but the use
+# is a store through the dangling row: at the Card 2 baseline
+# (dda2c7d) r[0] = 42 landed in the chunk z's header had reused,
+# corrupting a live table, and print(z[0]) printed 42. The quarantine
+# makes the store die on the poisoned esize before anything is
+# corrupted.
+#
+# Before (default lane): accept · rc 0 · prints 42 — a silent write
+#   into an unrelated live table. (Both spellings measured: the
+#   constructor spelling and this one.)
+# After (default lane):  rc 134 · released-row fatal, every lane.
+#
+# The housing is built by a[0] = {…}, not by a constructor: every
+# access here is the literal key 0, so the program is base-coherent —
+# the shape fires identically under --index-base=1 and alm dies the
+# same fatal on all 34 lanes. The constructor spelling cannot be
+# pinned: under the 1-based lanes a[0] is an absent read, r is a null
+# row, and the write dies `alm runtime error: attempt to index a nil
+# value (null table row)` — a real crash lane the rig reds on any
+# case (measured at the baseline; the probe did not grade it). The
+# Luas run this source clean — r is a real row on their side and z[0]
+# is nil — so the lua pins carry their consensus answer; the twin
+# (f1_dangling_store_twin) is the spelling where the Luas print the
+# corrupted-vs-saved value 9.
+alm: accept
+exe: fatal /alm fatal: store through a released row — its housing was already overwritten/
+lua54: out /nil/
+luajit: out /nil/
+pair: agree

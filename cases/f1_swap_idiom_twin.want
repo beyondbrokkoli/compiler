@@ -1,0 +1,12 @@
+# Card 2 · S12 — the 1-based twin of f1_swap_idiom_repro (the callee's
+# own swap idiom, F1's third family). lua5.4 and luajit print the
+# intended answer (1 — old still names the row {1} on their side),
+# while alm dies the released-row fatal on every lane: no ghost is
+# minted for the callee's own local, so the store plans no keep. Card
+# 9 (S15) is the fix that supports the shape; until then the twin pins
+# the net. The padding row keeps the shape firing under both bases.
+alm: accept
+exe: fatal /alm fatal: store through a released row — its housing was already overwritten/
+lua54: out /1/
+luajit: out /1/
+pair: agree

@@ -1,0 +1,19 @@
+# Card 2 · S12 — the 1-based twin of captured_borrower_double_free
+# (the card's second extended twin). The cell-ownership double free
+# (S11.3's defect: the captured binding's cell claims the row its
+# housing also frees) is index-independent, so the fatal fires on
+# every lane here too — the quarantine makes it deterministic, since
+# the first free now leaves the header poisoned in perpetuity and the
+# second free reads the poison instead of racing the allocator.
+# lua5.4 and luajit print the intended answer (1); alm prints its own
+# lane's value before dying — the fatal pin is kind-only, so that is
+# invisible, by design.
+#
+# The fatal pattern is a hand-trimmed prefix: --freeze minted the full
+# first line, which carries the ASLR pointer and tcache bytes (the
+# original case's .want trims the same way).
+alm: accept
+exe: fatal /alm fatal: DOUBLE FREE of AlmTable header/
+lua54: out /1/
+luajit: out /1/
+pair: agree

@@ -1,0 +1,18 @@
+# Card 2 · S12 — the net's quarantine, repro 3 of 4 (F1's third
+# family, the natural swap idiom). The callee reads the row into its
+# own local, stores over the slot, and returns the row: the walk reads
+# the function at its definition, where the param carries no aliases,
+# so no ghost exists for `old` and the store plans no keep. One
+# constructor between the free and the use silenced it at the Card 2
+# baseline (dda2c7d): printed 9. The quarantine makes the use die on
+# the poisoned esize. (The keep for this shape is Card 9 / S15 — the
+# shape is valid and common; the fatal is the net until then.)
+#
+# Before (default lane): accept · rc 0 · prints 9.
+# After (default lane):  rc 134 · released-row fatal, every lane.
+# The Luas fail at print(r[0]) — f returned nil on their side; the
+# arbitrated value lives on the twin (f1_swap_idiom_twin).
+alm: accept
+exe: fatal /alm fatal: store through a released row — its housing was already overwritten/
+lua54: fails /attempt to index a nil value %(local 'r'%)/
+luajit: fails /attempt to index local 'r' %(a nil value%)/
