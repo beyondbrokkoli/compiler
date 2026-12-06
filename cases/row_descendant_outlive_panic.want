@@ -1,0 +1,23 @@
+# Card 8a · S9.4 — the descendant borrower outliving its base's
+# borrower: the defect, pinned before the fix.
+# outer borrows a[0]'s row; s borrows a row inside it (a lend — s's
+# ghost's base is outer's ghost, the base→descendant edge the mint
+# records). The store a[0] = {…} displaces outer's row and the S5 keep
+# spares and marks it detached; outer's nil-drop then frees it through
+# the detached lane — and alm_tbl_free_detached passes no keeps, so
+# free_tbl walks the whole tree and frees the row s still borrows.
+# print(s[0]) dies with the released-row fatal (the load face shares
+# the store wording — S2's documented misnomer). The walk cannot see
+# the death order today: the release planner plans no descendant
+# keeps, so the hazard is loud at runtime, never silent.
+# Card 8b's design note lives in STATUS (S9.4 amendment, this card's
+# commit): a release of a borrower must spare the rows live bindings
+# still borrow — free-except-keeps at the release, the third site for
+# the keeps shape after the displacement store and the root drain.
+# Default-lane facts. The compile accepts, the exe dies with the
+# released-row fatal, and the Luas fail earlier on their own nil
+# indexing (a[0] is nil there — outer is nil before s's read).
+alm: accept
+exe: fatal /alm fatal: store through a released row — its housing was already overwritten/
+lua54: fails /attempt to index a nil value %(local 'outer'%)/
+luajit: fails /attempt to index local 'outer' %(a nil value%)/
