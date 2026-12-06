@@ -1,0 +1,128 @@
+mod bridges;
+
+use crate::abi::LenPolicy;
+use crate::ast::{BinOp, CtorKey, Expr, NodeId, Stmt, UnOp};
+use crate::diag::Diagnostic;
+use crate::ir::{
+    AnyReg, BasicBlock, BlockId, Bool, DbgBind, Instr, Instruction, Int, IrProgram, NewFlags, Ptr,
+    Reg, RegId, RegKind, SourceLoc, TableKey, Terminator, TypedReg, repr_of,
+};
+use crate::shape::{
+    ArmFreeEntry, BuiltinVerb, DoExitFree, FfiMint, FfiVerb, InstanceId, Keep, KeyLane,
+    LayoutVerdict, ReservePlan, ShapeFacts, TagSrc, Ty,
+};
+use crate::surface::Surface;
+use bridges::{
+    NumPair, NumSingle, OrdPair, any_of, bool_of, int_of, num_pair, num_single, ord_pair,
+    pooled_ptr_of, ptr_of, str_lane, string_repr,
+};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Debug)]
+pub struct LowerError(pub Diagnostic);
+
+pub fn boundary_elem_of(elem: Ty) -> crate::abi::AlmElem {
+    match elem {
+        Ty::Flt => crate::abi::AlmElem::Float,
+        Ty::Bool => crate::abi::AlmElem::Boolean,
+        Ty::Str => crate::abi::AlmElem::String,
+        Ty::Any => crate::abi::AlmElem::Any,
+        Ty::Int | Ty::Tbl(_) | Ty::Unknown(_) => crate::abi::AlmElem::Integer,
+        Ty::Ffi | Ty::FfiLib | Ty::Async => crate::abi::AlmElem::Integer,
+        Ty::Closure(_) => unreachable!("a closure never rides the boundary elem"),
+        Ty::Pending | Ty::Conflict => unreachable!("flow state never rides the artifact path"),
+    }
+}
+
+fn join_phi_ty(a: &Ty, b: &Ty) -> Ty {
+    if a == b {
+        return a.clone();
+    }
+    let heap = |t: &Ty| matches!(t, Ty::Tbl(_));
+    if heap(a) { a.clone() } else { b.clone() }
+}
+
+enum ReturnKind {
+    Boundary,
+    Inline { ty: Ty },
+}
+
+struct ReturnCtx {
+    kind: ReturnKind,
+    exit: Option<BlockId>,
+    args: Vec<(BlockId, AnyReg)>,
+}
+
+#[derive(Clone)]
+struct Local {
+    reg: AnyReg,
+    cell: Option<Reg<Ptr>>,
+    capture: Option<usize>,
+    ty: Ty,
+    layout: LayoutVerdict,
+}
+
+struct BreakCtx {
+    exit_block: BlockId,
+    phi_vars: Vec<String>,
+    breaks: Vec<(BlockId, Vec<Local>)>,
+    scope_base: usize,
+}
+
+struct FreeHandles {
+    site_regs: BTreeMap<usize, (Reg<Ptr>, u32)>,
+}
+
+struct ActiveReserve {
+    loop_id: NodeId,
+    bound: Reg<Int>,
+    offset: Option<Reg<Int>>,
+}
+
+type BindingCells = BTreeMap<RegId, Vec<Reg<Ptr>>>;
+
+pub struct IrLowerer<'a> {
+    pub blocks: Vec<BasicBlock>,
+    pub diagnostics: Vec<Diagnostic>,
+    current_block: BlockId,
+    free_reg: RegId,
+    scopes: Vec<BTreeMap<String, Local>>,
+    reserves: Vec<ActiveReserve>,
+    handles: FreeHandles,
+    shape: &'a ShapeFacts,
+    surface: &'a Surface,
+    cur_loc: Option<SourceLoc>,
+    ghost_keeps: BTreeMap<usize, Reg<Ptr>>,
+    if_tag_regs: BTreeMap<NodeId, Reg<Bool>>,
+    call_tag_regs: BTreeMap<NodeId, Reg<Bool>>,
+
+    ctrl_depth: u32,
+    return_ctxs: Vec<ReturnCtx>,
+    break_ctxs: Vec<BreakCtx>,
+    instance_chain: Vec<InstanceId>,
+    event_cursor: BTreeMap<(InstanceId, NodeId), usize>,
+    env_memos: Vec<EnvMemo>,
+    env_regs: Vec<Reg<Ptr>>,
+    reg_len_policies: BTreeMap<u32, LenPolicy>,
+    binding_cells: BindingCells,
+    fn_frames: Vec<(usize, usize)>,
+    captured: BTreeSet<(usize, String)>,
+    scope_cells: Vec<BTreeSet<RegId>>,
+    cur_stmt: Option<NodeId>,
+}
+
+struct EnvMemo {
+    stmt: NodeId,
+    reg: Reg<Ptr>,
+    stored: BTreeSet<String>,
+    depths: BTreeMap<String, usize>,
+}
+
+mod collectors;
+mod impl_core;
+mod impl_env;
+mod impl_expr;
+mod impl_fact_reads;
+mod impl_layout_ffi;
+mod impl_program;
+mod impl_stmt;

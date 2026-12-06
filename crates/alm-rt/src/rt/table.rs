@@ -1,0 +1,663 @@
+use std::collections::HashMap;
+use std::ptr;
+use std::sync::atomic::Ordering;
+
+use super::exec::{alm_leak_check, exec_id, mirror_census};
+use super::vm::atexit;
+use super::vm::{free_tbl, header_is_sane, span_align, span_grow};
+use super::*;
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn alm_tbl_new(esize: usize, flags: u8) -> *mut AlmTable {
+    let contains_tables = (flags & alm_abi::TABLE_FLAG_CONTAINS_TABLES) >> 7;
+    let elem_kind =
+        (flags >> alm_abi::TABLE_FLAG_ELEM_KIND_SHIFT) & alm_abi::TABLE_FLAG_ELEM_KIND_MASK;
+    let is_sparse = (flags & alm_abi::TABLE_FLAG_SPARSE) != 0;
+    let len_policy = if flags & alm_abi::TABLE_FLAG_LEN_RUN != 0 {
+        if flags & alm_abi::TABLE_FLAG_BASE1 != 0 {
+            LenPolicy::RunBase1
+        } else {
+            LenPolicy::RunBase0
+        }
+    } else {
+        LenPolicy::Reserve
+    };
+
+    let hdr = Box::into_raw(Box::new(AlmTable {
+        data: std::ptr::null_mut(),
+        len: 0,
+        reserve: 0,
+        esize,
+        mode: if is_sparse {
+            TableMode::Sparse
+        } else {
+            TableMode::Dense
+        },
+        contains_tables,
+        elem_kind,
+        len_policy,
+        detached: 0,
+        sparse_map: if is_sparse {
+            Box::into_raw(Box::new(HashMap::new()))
+        } else {
+            std::ptr::null_mut()
+        },
+        border: 0,
+    }));
+    hdr.expose_provenance();
+    ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
+    TOTAL_COUNT.fetch_add(1, Ordering::Relaxed);
+    let id = exec_id();
+    unsafe { mirror_census(id) };
+    if id == -1 {
+        LOCAL_LEAK_HOOK.call_once(|| unsafe {
+            atexit(alm_leak_check);
+        });
+    }
+    hdr
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn alm_tbl_reserve(t: *mut AlmTable, n: i64) {
+    if t.is_null() {
+        return;
+    }
+    let raw = unsafe { t.cast::<RawAlmTable>().read() };
+    if !header_is_sane(raw.esize, raw.len, raw.mode) {
+        alm_fatal!(
+            "alm fatal: alm_tbl_reserve called on freed or corrupted AlmTable {:p} (len={}, esize=0x{:x}, mode={})",
+            t,
+            raw.len,
+            raw.esize,
+            raw.mode
+        );
+    }
+
+    let tbl = unsafe { &mut *t };
+    if tbl.mode != TableMode::Dense {
+        return;
+    }
+
+    if matches!(tbl.len_policy, LenPolicy::Reserve) && n > tbl.border {
+        tbl.border = n;
+    }
+    unsafe { span_grow(tbl, n) };
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn alm_tbl_reserve_widened(t: *mut AlmTable, n: i64, k: i64) {
+    let Some(widened) = n.checked_add(k) else {
+        alm_fatal!("alm fatal: reserve overflow (bound={n}, offset={k})");
+    };
+    unsafe { alm_tbl_reserve(t, widened) }
+}
+
+fn stamp_border(tbl: &mut AlmTable, index: i64) {
+    match tbl.len_policy {
+        LenPolicy::Reserve => {
+            if index.saturating_add(1) > tbl.border {
+                tbl.border = index.saturating_add(1);
+            }
+        }
+        LenPolicy::RunBase0 => {
+            if tbl.border.checked_add(1) == Some(index) {
+                tbl.border = index;
+            }
+        }
+        LenPolicy::RunBase1 => {
+            if let Some(lua) = index.checked_add(1)
+                && tbl.border.checked_add(1) == Some(lua)
+            {
+                tbl.border = lua;
+            }
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn alm_tbl_border_set(tbl: *mut AlmTable, n: i64) {
+    if tbl.is_null() {
+        return;
+    }
+    let t = unsafe { &mut *tbl };
+    if n > t.border {
+        t.border = n;
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn alm_tbl_len(t: *const AlmTable) -> i64 {
+    if t.is_null() {
+        return 0;
+    }
+    unsafe { (*t).border }
+}
+
+pub const SPARSE_THRESHOLD: i64 = 100_000;
+
+mod cell_sealed {
+    pub trait Sealed {}
+}
+
+pub trait CellRepr: Copy + cell_sealed::Sealed {
+    const ESIZE: usize;
+
+    const ALIGN: usize;
+
+    unsafe fn load_slot(slot: *const u8) -> Self;
+
+    fn to_lane(self) -> u128;
+
+    fn from_lane(lane: u128) -> Self;
+
+    unsafe fn store_span(slot: *mut u8, cell: Self);
+
+    unsafe fn load_span(slot: *const u8) -> Self;
+
+    unsafe fn store_dst(cell: Self, dst: *mut u8);
+}
+
+impl cell_sealed::Sealed for u8 {}
+impl cell_sealed::Sealed for u64 {}
+impl cell_sealed::Sealed for u128 {}
+
+impl CellRepr for u8 {
+    const ESIZE: usize = 1;
+    const ALIGN: usize = 8;
+    unsafe fn load_slot(slot: *const u8) -> Self {
+        unsafe { *slot }
+    }
+    fn to_lane(self) -> u128 {
+        u128::from(self)
+    }
+    fn from_lane(lane: u128) -> Self {
+        (lane & 0xff) as u8
+    }
+    unsafe fn store_span(slot: *mut u8, cell: Self) {
+        unsafe { slot.write(cell) };
+    }
+    unsafe fn load_span(slot: *const u8) -> Self {
+        unsafe { slot.read() }
+    }
+    unsafe fn store_dst(cell: Self, dst: *mut u8) {
+        unsafe { dst.write(cell) };
+    }
+}
+
+impl CellRepr for u64 {
+    const ESIZE: usize = 8;
+    const ALIGN: usize = 8;
+    unsafe fn load_slot(slot: *const u8) -> Self {
+        debug_assert!(slot.addr() & 7 == 0, "u64 slot cell not 8-aligned");
+        unsafe { (slot as *const u64).read() }
+    }
+    fn to_lane(self) -> u128 {
+        u128::from(self)
+    }
+    fn from_lane(lane: u128) -> Self {
+        lane as u64
+    }
+    unsafe fn store_span(slot: *mut u8, cell: Self) {
+        unsafe { (slot as *mut u64).write(cell) };
+    }
+    unsafe fn load_span(slot: *const u8) -> Self {
+        unsafe { (slot as *const u64).read() }
+    }
+    unsafe fn store_dst(cell: Self, dst: *mut u8) {
+        debug_assert!(dst.addr() & 7 == 0, "u64 dst cell not 8-aligned");
+        unsafe { (dst as *mut u64).write(cell) };
+    }
+}
+
+impl CellRepr for u128 {
+    const ESIZE: usize = 16;
+    const ALIGN: usize = 16;
+    unsafe fn load_slot(slot: *const u8) -> Self {
+        debug_assert!(slot.addr() & 15 == 0, "u128 slot cell not 16-aligned");
+        unsafe { (slot as *const u128).read() }
+    }
+    fn to_lane(self) -> u128 {
+        self
+    }
+    fn from_lane(lane: u128) -> Self {
+        lane
+    }
+    unsafe fn store_span(slot: *mut u8, cell: Self) {
+        debug_assert!(slot.addr() & 15 == 0, "u128 span cell not 16-aligned");
+        unsafe { (slot as *mut u128).write(cell) };
+    }
+    unsafe fn load_span(slot: *const u8) -> Self {
+        debug_assert!(slot.addr() & 15 == 0, "u128 span cell not 16-aligned");
+        unsafe { (slot as *const u128).read() }
+    }
+    unsafe fn store_dst(cell: Self, dst: *mut u8) {
+        debug_assert!(dst.addr() & 15 == 0, "u128 dst cell not 16-aligned");
+        unsafe { (dst as *mut u128).write(cell) };
+    }
+}
+
+const _: () = assert!(u8::ESIZE == 1 && u64::ESIZE == 8 && u128::ESIZE == 16);
+const _: () = {
+    assert!(u8::ALIGN == 8 && u64::ALIGN == 8 && u128::ALIGN == 16);
+    assert!(span_align(u8::ESIZE) == u8::ALIGN);
+    assert!(span_align(u64::ESIZE) == u64::ALIGN);
+    assert!(span_align(u128::ESIZE) == u128::ALIGN);
+};
+
+macro_rules! refuse_null_table {
+    ($t:expr) => {
+        if $t.is_null() {
+            alm_fatal!("alm runtime error: attempt to index a nil value (null table row)");
+        }
+    };
+}
+
+macro_rules! null_table_reads_zero {
+    ($t:expr, $dst:expr, $esize:expr) => {
+        if $dst.is_null() {
+            return;
+        }
+        if $t.is_null() {
+            unsafe { std::ptr::write_bytes($dst, 0, $esize) };
+            return;
+        }
+    };
+}
+
+macro_rules! esize_dispatch {
+    ($t:expr, $lane:ident ($($args:expr),* $(,)?), $surface:literal) => {
+        match unsafe { (&*$t).esize } {
+            1 => unsafe { $lane::<u8>($($args),*) },
+            8 => unsafe { $lane::<u64>($($args),*) },
+            16 => unsafe { $lane::<u128>($($args),*) },
+            FREE_POISON_ESIZE => alm_fatal!(
+                "alm fatal: store through a released row — its housing was already overwritten"
+            ),
+            other => alm_fatal!(
+                concat!("alm runtime error: AlmTable esize {} ", $surface),
+                other
+            ),
+        }
+    };
+}
+
+macro_rules! esize_register_lane {
+    ($t:expr, $body:expr) => {
+        match unsafe { (&*$t).esize } {
+            16 => $body,
+            FREE_POISON_ESIZE => alm_fatal!(
+                "alm fatal: store through a released row — its housing was already overwritten"
+            ),
+            other => alm_fatal!(
+                "alm runtime error: AlmTable esize {} has no register cell face",
+                other
+            ),
+        }
+    };
+}
+
+macro_rules! define_table_abi {
+    (
+        ptr_stores: [ $( $(#[$s_meta:meta])* $s_fn:ident => $s_core:ident ($($s_extra:expr),*) ),* $(,)? ],
+        ptr_loads:  [ $( $(#[$l_meta:meta])* $l_fn:ident => $l_core:ident ),* $(,)? ],
+        reg_stores: [ $( $(#[$rs_meta:meta])* $rs_fn:ident => $rs_core:ident ($($rs_extra:expr),*) ),* $(,)? ],
+        reg_loads:  [ $( $(#[$rl_meta:meta])* $rl_fn:ident => $rl_core:ident ),* $(,)? ],
+    ) => {
+        $(
+            $(#[$s_meta])*
+            #[unsafe(no_mangle)]
+            pub unsafe extern "C" fn $s_fn(t: *mut AlmTable, key: i64, val: *const u8) {
+                refuse_null_table!(t);
+                unsafe fn lane<C: CellRepr>(t: *mut AlmTable, key: i64, val: *const u8) {
+                    unsafe { $s_core::<C>(t, key, C::load_slot(val) $(, $s_extra)*, &[]) }
+                }
+                esize_dispatch!(t, lane(t, key, val), "has no cell repr");
+            }
+        )*
+        $(
+            $(#[$l_meta])*
+            #[unsafe(no_mangle)]
+            pub unsafe extern "C" fn $l_fn(t: *mut AlmTable, key: i64, dst: *mut u8, esize: usize) {
+                null_table_reads_zero!(t, dst, esize);
+                unsafe fn lane<C: CellRepr>(
+                    t: *mut AlmTable,
+                    key: i64,
+                    dst: *mut u8,
+                    esize: usize,
+                ) {
+                    unsafe {
+                        ptr_load_lane::<C>(t, key, dst, esize, $l_core::<C>, stringify!($l_fn))
+                    }
+                }
+                esize_dispatch!(t, lane(t, key, dst, esize), "has no cell repr");
+            }
+        )*
+        $(
+            $(#[$rs_meta])*
+            #[unsafe(no_mangle)]
+            pub unsafe extern "C" fn $rs_fn(t: *mut AlmTable, key: i64, val: i128) {
+                refuse_null_table!(t);
+                esize_register_lane!(
+                    t,
+                    unsafe { $rs_core::<u128>(t, key, val as u128 $(, $rs_extra)*, &[]) }
+                );
+            }
+        )*
+        $(
+            $(#[$rl_meta])*
+            #[unsafe(no_mangle)]
+            pub unsafe extern "C" fn $rl_fn(t: *mut AlmTable, key: i64) -> i128 {
+                if t.is_null() {
+                    return 0;
+                }
+                esize_register_lane!(t, unsafe { $rl_core::<u128>(t, key) as i128 })
+            }
+        )*
+    };
+}
+
+define_table_abi! {
+    ptr_stores: [
+                                alm_tbl_set => set_core(CellOwnership::BorrowedHandle),
+
+                                                        alm_tbl_set_row => set_core(CellOwnership::OwnedRow),
+
+                                alm_tbl_set_skey => set_skey_core(CellOwnership::BorrowedHandle),
+
+                                alm_tbl_set_row_skey => set_skey_core(CellOwnership::OwnedRow),
+    ],
+    ptr_loads: [
+        alm_tbl_get => get_core,
+        alm_tbl_get_skey => get_skey_core,
+    ],
+    reg_stores: [
+        alm_tbl_set_any => set_core(CellOwnership::BorrowedHandle),
+        alm_tbl_set_any_skey => set_skey_core(CellOwnership::BorrowedHandle),
+    ],
+    reg_loads: [
+        alm_tbl_get_any => get_core,
+        alm_tbl_get_any_skey => get_skey_core,
+    ],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CellOwnership {
+    BorrowedHandle,
+    OwnedRow,
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn alm_tbl_set_row_keep(
+    t: *mut AlmTable,
+    key: i64,
+    val: *const u8,
+    keeps: *const *mut AlmTable,
+    n: usize,
+) {
+    refuse_null_table!(t);
+    let keeps: &[*mut AlmTable] = if keeps.is_null() {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(keeps, n) }
+    };
+    if is_str_key(key) {
+        unsafe fn skey_lane<C: CellRepr>(
+            t: *mut AlmTable,
+            key: i64,
+            val: *const u8,
+            keeps: &[*mut AlmTable],
+        ) {
+            unsafe { set_skey_core::<C>(t, key, C::load_slot(val), CellOwnership::OwnedRow, keeps) }
+        }
+        esize_dispatch!(t, skey_lane(t, key, val, keeps), "has no cell repr");
+    } else {
+        unsafe fn lane<C: CellRepr>(
+            t: *mut AlmTable,
+            key: i64,
+            val: *const u8,
+            keeps: &[*mut AlmTable],
+        ) {
+            unsafe { set_core::<C>(t, key, C::load_slot(val), CellOwnership::OwnedRow, keeps) }
+        }
+        esize_dispatch!(t, lane(t, key, val, keeps), "has no cell repr");
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn alm_tbl_free_detached(t: *mut AlmTable) {
+    if t.is_null() {
+        return;
+    }
+    let raw = unsafe { t.cast::<RawAlmTable>().read() };
+    if raw.esize == FREE_POISON_ESIZE {
+        alm_fatal!(
+            "alm fatal: release of an already released row {:p} — a borrower's \
+             death reached a row its housing freed first",
+            t
+        );
+    }
+    if raw.detached == 0 {
+        return;
+    }
+    unsafe { (*t).detached = 0 };
+    unsafe { free_tbl(t, &[]) };
+}
+
+unsafe fn set_core<C: CellRepr>(
+    t: *mut AlmTable,
+    index: i64,
+    cell: C,
+    ownership: CellOwnership,
+    keeps: &[*mut AlmTable],
+) {
+    let tbl = unsafe { &mut *t };
+
+    if is_str_key(index) {
+        if ownership == CellOwnership::OwnedRow && C::ESIZE == 8 {
+            let child = ptr::with_exposed_provenance_mut::<AlmTable>(cell.to_lane() as usize);
+            unsafe { free_tbl(child, &[]) };
+        }
+        return;
+    }
+
+    if tbl.mode == TableMode::Sparse
+        || index < 0
+        || index > tbl.len.saturating_add(SPARSE_THRESHOLD)
+    {
+        if index >= 0 {
+            stamp_border(tbl, index);
+        }
+        let map = if tbl.mode == TableMode::Sparse {
+            tbl.sparse_entries_mut()
+        } else {
+            tbl.dense_overflow_mut()
+        };
+        if let Some(old) = map.insert(index, cell.to_lane())
+            && ownership == CellOwnership::OwnedRow
+        {
+            unsafe { reclaim_displaced_child::<C>(tbl, C::from_lane(old), cell, keeps) };
+        }
+        return;
+    }
+
+    stamp_border(tbl, index);
+    unsafe { span_grow(tbl, index.wrapping_add(1)) };
+    let ptr = unsafe { tbl.data.add(index as usize * C::ESIZE) };
+    if ownership == CellOwnership::OwnedRow {
+        let old = unsafe { C::load_span(ptr) };
+        unsafe { reclaim_displaced_child::<C>(tbl, old, cell, keeps) };
+    }
+    unsafe { C::store_span(ptr, cell) };
+    if tbl.dense_overflow().is_some() {
+        let parked = tbl.dense_overflow_mut().remove(&index);
+        if ownership == CellOwnership::OwnedRow
+            && let Some(parked) = parked
+        {
+            unsafe { reclaim_displaced_child::<C>(tbl, C::from_lane(parked), cell, keeps) };
+        }
+    }
+}
+
+pub(crate) unsafe fn lane_child(lane: u128) -> Option<*mut AlmTable> {
+    let child = ptr::with_exposed_provenance_mut::<AlmTable>(lane as usize);
+    valid_slot_addr(child as usize).then_some(child)
+}
+
+pub(crate) unsafe fn reclaim_lane(lane: u128, keeps: &[*mut AlmTable]) {
+    if let Some(child) = unsafe { lane_child(lane) } {
+        unsafe { free_tbl(child, keeps) };
+    }
+}
+
+unsafe fn reclaim_displaced_child<C: CellRepr>(
+    tbl: &AlmTable,
+    old_slot: C,
+    new_cell: C,
+    keeps: &[*mut AlmTable],
+) {
+    if C::ESIZE != 8 || tbl.contains_tables == 0 {
+        return;
+    }
+    let old_lane = old_slot.to_lane();
+    if old_lane == new_cell.to_lane() {
+        return;
+    }
+    if !keeps.is_empty() && valid_slot_addr(old_lane as usize) {
+        let child = ptr::with_exposed_provenance_mut::<AlmTable>(old_lane as usize);
+        let raw = unsafe { child.cast::<RawAlmTable>().read() };
+        if header_is_sane(raw.esize, raw.len, raw.mode) {
+            if keeps.contains(&child) {
+                unsafe { mark_detached(child) };
+                return;
+            }
+            unsafe { mark_kept_descendants(child, keeps) };
+            unsafe { reclaim_lane(old_lane, keeps) };
+            return;
+        }
+    }
+    unsafe { reclaim_lane(old_lane, &[]) };
+}
+
+unsafe fn mark_kept_descendants(tbl: *mut AlmTable, keeps: &[*mut AlmTable]) {
+    let raw = unsafe { tbl.cast::<RawAlmTable>().read() };
+    if !header_is_sane(raw.esize, raw.len, raw.mode) {
+        return;
+    }
+    let tbl = unsafe { &*tbl };
+    if tbl.contains_tables == 0 {
+        return;
+    }
+    let visit = |lane: u128| {
+        let Some(child) = (unsafe { lane_child(lane) }) else {
+            return;
+        };
+        if keeps.contains(&child) {
+            unsafe { mark_detached(child) };
+        } else {
+            unsafe { mark_kept_descendants(child, keeps) };
+        }
+    };
+    if tbl.mode == TableMode::Dense && !tbl.data.is_null() {
+        let lanes = unsafe { std::slice::from_raw_parts(tbl.data.cast::<u64>(), tbl.len as usize) };
+        for &lane in lanes {
+            visit(u128::from(lane));
+        }
+    }
+    if !tbl.sparse_map.is_null() {
+        for &lane in unsafe { (&*tbl.sparse_map).values() } {
+            visit(lane);
+        }
+    }
+}
+
+unsafe fn mark_detached(child: *mut AlmTable) {
+    unsafe { (*child).detached = 1 };
+}
+
+pub(crate) fn valid_slot_addr(addr: usize) -> bool {
+    #[cfg(all(target_pointer_width = "64", target_arch = "x86_64"))]
+    let (raw, is_user_space) = (addr, addr < (1usize << 56));
+    #[cfg(all(target_pointer_width = "64", target_arch = "aarch64"))]
+    let (raw, is_user_space) = (addr & 0x00FF_FFFF_FFFF_FFFF, (addr & (1usize << 55)) == 0);
+    #[cfg(all(
+        target_pointer_width = "64",
+        not(any(target_arch = "x86_64", target_arch = "aarch64"))
+    ))]
+    let (raw, is_user_space) = (addr, (addr as isize) >= 0);
+    #[cfg(not(target_pointer_width = "64"))]
+    let (raw, is_user_space) = (addr, true);
+
+    #[cfg(miri)]
+    {
+        raw >= 0x1000 && is_user_space && (raw & 7) == 0
+    }
+    #[cfg(not(miri))]
+    {
+        raw > 0x0100_0000 && is_user_space && (raw & 7) == 0
+    }
+}
+
+unsafe fn set_skey_core<C: CellRepr>(
+    t: *mut AlmTable,
+    key: i64,
+    cell: C,
+    ownership: CellOwnership,
+    keeps: &[*mut AlmTable],
+) {
+    debug_assert!(is_str_key(key), "skey store outside the reserved range");
+    let tbl = unsafe { &mut *t };
+    if let Some(old) = tbl.string_keys_mut().insert(key, cell.to_lane())
+        && ownership == CellOwnership::OwnedRow
+    {
+        unsafe { reclaim_displaced_child::<C>(tbl, C::from_lane(old), cell, keeps) };
+    }
+}
+
+pub(crate) unsafe fn ptr_load_lane<C: CellRepr>(
+    t: *mut AlmTable,
+    key: i64,
+    dst: *mut u8,
+    esize: usize,
+    load: unsafe fn(*mut AlmTable, i64) -> C,
+    surface: &'static str,
+) {
+    debug_assert_eq!(
+        esize,
+        C::ESIZE,
+        "{surface} caller esize mismatch against AlmTable header"
+    );
+    unsafe { C::store_dst(load(t, key), dst) }
+}
+
+pub(crate) unsafe fn get_core<C: CellRepr>(t: *mut AlmTable, index: i64) -> C {
+    let tbl = unsafe { &mut *t };
+
+    if is_str_key(index) {
+        return C::from_lane(0);
+    }
+
+    if tbl.mode == TableMode::Sparse {
+        return match tbl.sparse_entries().and_then(|m| m.get(&index)) {
+            Some(&lane) => C::from_lane(lane),
+            None => C::from_lane(0),
+        };
+    }
+
+    if let Some(&lane) = tbl.dense_overflow().and_then(|m| m.get(&index)) {
+        return C::from_lane(lane);
+    }
+    if index < 0 || index >= tbl.len {
+        return C::from_lane(0);
+    }
+    let ptr = unsafe { tbl.data.add(index as usize * C::ESIZE) };
+    unsafe { C::load_span(ptr) }
+}
+
+unsafe fn get_skey_core<C: CellRepr>(t: *mut AlmTable, key: i64) -> C {
+    debug_assert!(is_str_key(key), "skey read outside the reserved range");
+    let tbl = unsafe { &mut *t };
+    if let Some(&lane) = tbl.string_keys().and_then(|m| m.get(&key)) {
+        return C::from_lane(lane);
+    }
+    C::from_lane(0)
+}

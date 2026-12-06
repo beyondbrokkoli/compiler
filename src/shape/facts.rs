@@ -1,0 +1,288 @@
+use super::core::LayoutVerdict;
+use crate::ast::{Expr, NodeId, Stmt};
+use crate::diag::Diagnostic;
+use crate::shape::Ty;
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Keep {
+    Name(String),
+    Ghost(usize),
+}
+
+#[derive(Clone)]
+pub struct DoExitFree {
+    pub site: usize,
+    pub carrier: String,
+    pub keeps: Vec<Keep>,
+    pub detached: bool,
+}
+
+impl DoExitFree {
+    pub fn plain(site: usize, carrier: String, keeps: Vec<Keep>) -> Self {
+        Self {
+            site,
+            carrier,
+            keeps,
+            detached: false,
+        }
+    }
+
+    pub fn release(site: usize, carrier: String) -> Self {
+        Self {
+            site,
+            carrier,
+            keeps: Vec::new(),
+            detached: true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TagSrc {
+    If(NodeId),
+    Call(NodeId),
+}
+
+#[derive(Clone)]
+pub struct ArmFreeEntry {
+    pub carrier: String,
+    pub tag: TagSrc,
+    pub nothing_on: bool,
+    pub keeps: Vec<Keep>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum KeyShape {
+    Guard,
+    GuardOffset(i64),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct FillProof {
+    pub starts_at_phys_zero: bool,
+    pub no_break: bool,
+    pub sole_writer: bool,
+    pub scalar: bool,
+}
+
+impl FillProof {
+    pub fn is_prefix_run(&self) -> bool {
+        self.starts_at_phys_zero && self.no_break && self.sole_writer && self.scalar
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct FastStoreElig {
+    pub loop_id: NodeId,
+    pub table: String,
+    pub key: KeyShape,
+    pub row_reserve: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct ReservePlan {
+    pub pre_header: Vec<String>,
+    pub pre_satisfied: Vec<String>,
+    pub nested: Vec<String>,
+    pub ctor_reserves: BTreeSet<NodeId>,
+    pub entry_lb: Option<i64>,
+    pub key_offset: Option<i64>,
+}
+
+#[derive(Clone)]
+pub struct FnDef {
+    pub params: Vec<String>,
+    pub body: Vec<Stmt>,
+    pub ret: Ty,
+    pub signature: Option<Vec<Ty>>,
+}
+
+impl FnDef {
+    pub fn body(&self) -> &[Stmt] {
+        &self.body
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct FfiMint {
+    pub name: String,
+    pub elem: Ty,
+    pub capacity: i64,
+}
+
+#[derive(Clone)]
+pub enum FfiVerb {
+    Load,
+    ArgKind,
+    Cdef,
+    New { name: String },
+    Sizeof { bytes: i64 },
+    AsyncCreate,
+    AsyncResume,
+    AsyncYield,
+    AsyncStatus,
+    AsyncClose,
+    Drive { base: String, sym: String },
+}
+
+#[derive(Clone)]
+pub enum BuiltinVerb {
+    Assert,
+    Error,
+    ToNumber,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum KeyLane {
+    Int,
+    Str,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct InstanceId(pub u32);
+
+impl InstanceId {
+    pub const ROOT: InstanceId = InstanceId(0);
+}
+
+#[derive(Clone, Debug)]
+pub struct InstanceInfo {
+    pub call: Option<NodeId>,
+    pub fn_node: Option<NodeId>,
+    pub params: Vec<String>,
+    pub body: Vec<Stmt>,
+    pub frame_base: usize,
+    pub break_base: usize,
+    pub env_face: Option<BTreeMap<String, Ty>>,
+    pub ret: Option<Ty>,
+    pub children: BTreeMap<NodeId, BTreeSet<InstanceId>>,
+    pub creation_envs: BTreeMap<NodeId, NodeId>,
+    pub closure_calls: BTreeSet<NodeId>,
+    pub index_key_lanes: BTreeMap<NodeId, KeyLane>,
+    pub access_elems: BTreeMap<NodeId, Ty>,
+}
+
+#[derive(Clone)]
+pub struct ShapeFacts {
+    pub sites: BTreeMap<NodeId, usize>,
+    pub elems: Vec<Ty>,
+    pub layouts: Vec<LayoutVerdict>,
+    pub free_sites: BTreeSet<NodeId>,
+    pub free_keeps: BTreeMap<NodeId, Vec<Keep>>,
+    pub do_exit_frees: BTreeMap<(NodeId, u8), Vec<DoExitFree>>,
+    pub root_exit_frees: Vec<DoExitFree>,
+    pub stmt_temp_frees: BTreeMap<NodeId, Vec<usize>>,
+    pub cond_temp_frees: BTreeMap<NodeId, Vec<usize>>,
+    pub arm_temp_frees: BTreeMap<NodeId, Vec<usize>>,
+    pub ret_path_frees: BTreeMap<NodeId, Vec<DoExitFree>>,
+    pub break_path_frees: BTreeMap<NodeId, Vec<DoExitFree>>,
+    pub ret_path_keep_frees: BTreeMap<NodeId, Vec<DoExitFree>>,
+    pub ret_path_keep_temps: BTreeMap<NodeId, Vec<usize>>,
+    pub rebind_frees: BTreeMap<NodeId, BTreeMap<String, Vec<Keep>>>,
+    pub join_tags: BTreeMap<NodeId, bool>,
+    pub call_tags: BTreeMap<NodeId, Vec<bool>>,
+    pub store_ghost_keeps: BTreeMap<NodeId, Vec<usize>>,
+    pub ctor_ghost_keeps: BTreeMap<NodeId, Vec<(usize, usize)>>,
+    pub displace_keeps: BTreeMap<NodeId, Vec<Keep>>,
+    pub release_sites: BTreeSet<NodeId>,
+    pub rebind_releases: BTreeMap<NodeId, BTreeSet<String>>,
+    pub arm_free_sites: BTreeMap<NodeId, Vec<ArmFreeEntry>>,
+    pub arm_rebind_frees: BTreeMap<NodeId, Vec<ArmFreeEntry>>,
+    pub arm_do_exit_frees: BTreeMap<(NodeId, u8), Vec<ArmFreeEntry>>,
+    pub arm_root_exit_frees: Vec<ArmFreeEntry>,
+    pub move_poisons: BTreeMap<NodeId, BTreeSet<String>>,
+    pub fast_stores: BTreeMap<NodeId, FastStoreElig>,
+    pub reserve_plans: BTreeMap<NodeId, ReservePlan>,
+    pub fill_proofs: BTreeMap<String, FillProof>,
+    pub site_names: BTreeMap<usize, String>,
+    pub stored_ctor_parents: BTreeSet<usize>,
+    pub substitutions: BTreeMap<usize, Ty>,
+    pub row_reads: BTreeMap<usize, (String, usize)>,
+    pub cell_children: BTreeMap<usize, BTreeSet<usize>>,
+    pub fn_scope_keys: BTreeMap<NodeId, (NodeId, u8)>,
+    pub fn_touched: BTreeMap<NodeId, BTreeSet<String>>,
+    pub fn_capture_depths: BTreeMap<NodeId, BTreeMap<String, usize>>,
+    pub fn_body_depths: BTreeMap<NodeId, usize>,
+    pub boundary_elem: Option<Ty>,
+    pub local_types: BTreeMap<(NodeId, InstanceId, String), Ty>,
+    pub fn_defs: BTreeMap<NodeId, FnDef>,
+    pub env_faces: BTreeMap<NodeId, BTreeMap<String, Ty>>,
+    pub env_face_depths: BTreeMap<NodeId, BTreeMap<String, usize>>,
+    pub closure_fields: BTreeMap<(usize, String), NodeId>,
+    pub call_fns: BTreeMap<NodeId, BTreeSet<NodeId>>,
+    pub ffi_verbs: BTreeMap<NodeId, FfiVerb>,
+    pub builtin_verbs: BTreeMap<NodeId, BuiltinVerb>,
+    pub ffi_mints: BTreeMap<NodeId, FfiMint>,
+    pub instances: BTreeMap<InstanceId, InstanceInfo>,
+    pub ctor_lines: Vec<usize>,
+    pub adopt_lines: BTreeMap<String, usize>,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+impl ShapeFacts {
+    pub fn elem_of(&self, ctor: &Expr) -> Ty {
+        let id = self.sites[&ctor.id()];
+        let elem = self.elems[id].clone();
+        self.resolve_elem_type(elem)
+    }
+
+    fn resolve_elem_type(&self, ty: Ty) -> Ty {
+        match &ty {
+            Ty::Unknown(id) => match self.substitutions.get(id) {
+                Some(resolved) => self.resolve_elem_type(resolved.clone()),
+                None => ty,
+            },
+            Ty::Tbl(inner) => {
+                let resolved = self.resolve_elem_type((**inner).clone());
+                Ty::Tbl(Box::new(resolved))
+            }
+            _ => ty,
+        }
+    }
+
+    pub fn resolved(&self, ty: &Ty) -> Ty {
+        self.resolve_elem_type(ty.clone())
+    }
+
+    pub fn check_row_reads(&mut self) {
+        let reads: Vec<(usize, String, usize)> = self
+            .row_reads
+            .iter()
+            .map(|(&base, (name, depth))| (base, name.clone(), *depth))
+            .collect();
+        let mut reported: BTreeSet<usize> = BTreeSet::new();
+        for (base, name, depth) in reads {
+            let mut level: BTreeSet<usize> =
+                self.cell_children.get(&base).cloned().unwrap_or_default();
+            for _pierce in 2..=depth {
+                let mut next: BTreeSet<usize> = BTreeSet::new();
+                for row in level {
+                    if reported.insert(row)
+                        && matches!(
+                            self.resolve_elem_type(self.elems[row].clone()),
+                            Ty::Unknown(_)
+                        )
+                    {
+                        let line = self.ctor_lines[row];
+                        self.diagnostics.push(
+                            Diagnostic::ty(format!(
+                                "a row of '{name}' is read before it is \
+                                 ever given a value (table site #{row})"
+                            ))
+                            .with_site(Some(line)),
+                        );
+                    }
+                    if let Some(kids) = self.cell_children.get(&row) {
+                        next.extend(kids.iter().copied());
+                    }
+                }
+                level = next;
+            }
+        }
+    }
+
+    pub fn is_free(&self, stmt: &Stmt) -> bool {
+        self.free_sites.contains(&stmt.id())
+    }
+}

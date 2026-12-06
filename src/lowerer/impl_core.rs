@@ -1,0 +1,672 @@
+use super::*;
+
+impl<'a> IrLowerer<'a> {
+    pub fn new(shape: &'a ShapeFacts, surface: &'a Surface) -> Self {
+        Self {
+            blocks: vec![BasicBlock::new(0)],
+            diagnostics: Vec::new(),
+            current_block: 0,
+            free_reg: 0,
+            scopes: vec![BTreeMap::new()],
+            reserves: Vec::new(),
+            shape,
+            surface,
+            cur_loc: None,
+            handles: FreeHandles {
+                site_regs: BTreeMap::new(),
+            },
+            ghost_keeps: BTreeMap::new(),
+            if_tag_regs: BTreeMap::new(),
+            call_tag_regs: BTreeMap::new(),
+            ctrl_depth: 0,
+            return_ctxs: Vec::new(),
+            break_ctxs: Vec::new(),
+            instance_chain: Vec::new(),
+            event_cursor: BTreeMap::new(),
+            env_memos: Vec::new(),
+            env_regs: Vec::new(),
+            reg_len_policies: BTreeMap::new(),
+            binding_cells: BTreeMap::new(),
+            fn_frames: Vec::new(),
+            captured: shape
+                .fn_capture_depths
+                .values()
+                .flat_map(|m| m.iter().map(|(n, &d)| (d, n.clone())))
+                .collect(),
+            scope_cells: vec![BTreeSet::new()],
+            cur_stmt: None,
+        }
+    }
+
+    fn free_dead_scope_cells(&mut self, cells: &BTreeSet<RegId>) {
+        let dead: Vec<Reg<Ptr>> = cells
+            .iter()
+            .filter(|id| {
+                self.binding_cells
+                    .get(id)
+                    .is_some_and(|holders| holders.is_empty())
+            })
+            .map(|&id| Reg::<Ptr>::new(id))
+            .collect();
+        for cell in dead {
+            self.binding_cells.remove(&cell.id);
+            self.emit(bridges::table_free(cell));
+        }
+    }
+
+    pub(super) fn emit_return_path_drain(&mut self) {
+        let envs = self.env_regs.clone();
+        for (i, env) in envs.iter().enumerate() {
+            let mut keeps: Vec<Reg<Ptr>> = Vec::new();
+            for (&cell_id, holders) in &self.binding_cells {
+                let held_here = holders.iter().any(|e| e.id == env.id);
+                let held_later_prefix = holders
+                    .iter()
+                    .any(|e| envs[i + 1..].iter().any(|later| later.id == e.id));
+                if held_here && held_later_prefix {
+                    keeps.push(Reg::new(cell_id));
+                }
+            }
+            if keeps.is_empty() {
+                self.emit(bridges::table_free(*env));
+            } else {
+                self.emit(bridges::table_free_except(*env, keeps));
+            }
+        }
+        let orphans: Vec<Reg<Ptr>> = self
+            .binding_cells
+            .iter()
+            .filter(|(_, holders)| {
+                holders.is_empty() || holders.iter().all(|h| !envs.iter().any(|e| e.id == h.id))
+            })
+            .map(|(&id, _)| Reg::<Ptr>::new(id))
+            .collect();
+        for cell in orphans {
+            self.emit(bridges::table_free(cell));
+        }
+    }
+
+    pub(super) fn emit_crossed_cell_frees(&mut self) {
+        let base = self.fn_frames.last().map(|&(base, _)| base).unwrap_or(0);
+        self.emit_cell_frees_from(base);
+    }
+
+    pub(super) fn emit_break_edge_cell_frees(&mut self, base: usize) {
+        self.emit_cell_frees_from(base);
+    }
+
+    fn emit_cell_frees_from(&mut self, base: usize) {
+        let crossed: Vec<RegId> = self.scope_cells[base..]
+            .iter()
+            .flat_map(|set| set.iter().copied())
+            .collect();
+        for cell_id in crossed {
+            let held_live = self.binding_cells.get(&cell_id).is_some_and(|holders| {
+                holders
+                    .iter()
+                    .any(|h| self.env_regs.iter().any(|e| e.id == h.id))
+            });
+            if !held_live {
+                self.emit(bridges::table_free(Reg::<Ptr>::new(cell_id)));
+            }
+        }
+    }
+
+    fn cur_walk_depth(&self) -> usize {
+        match self.fn_frames.last() {
+            Some(&(base, walk_depth)) => walk_depth + (self.scopes.len() - 1 - base),
+            None => self.scopes.len() - 1,
+        }
+    }
+
+    pub(super) fn new_block(&mut self) -> BlockId {
+        let id = self.blocks.len();
+        self.blocks.push(BasicBlock::new(id));
+        id
+    }
+
+    pub(super) fn next_reg(&mut self) -> RegId {
+        let r = self.free_reg;
+        self.free_reg += 1;
+        r
+    }
+
+    pub(super) fn emit(&mut self, instr: Instruction) {
+        let block = &mut self.blocks[self.current_block];
+        block.locs.push(self.cur_loc);
+        block.instrs.push(instr);
+    }
+
+    pub(super) fn terminate(&mut self, term: Terminator) {
+        let block = &mut self.blocks[self.current_block];
+        block.term_loc = self.cur_loc;
+        block.terminator = Some(term);
+    }
+
+    pub(super) fn push_dbg_bind(&mut self, name: &str, reg: AnyReg, param: Option<u32>) {
+        let after = self.blocks[self.current_block].instrs.len().checked_sub(1);
+        if let Some(after) = after {
+            self.blocks[self.current_block].dbg_values.push(DbgBind {
+                after,
+                name: name.to_string(),
+                reg: reg.id(),
+                kind: reg.kind(),
+                loc: self.cur_loc,
+                param,
+            });
+        }
+    }
+
+    pub(super) fn in_block<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        self.scopes.push(BTreeMap::new());
+        self.scope_cells.push(BTreeSet::new());
+        self.ctrl_depth += 1;
+        let r = f(self);
+        self.ctrl_depth -= 1;
+        let cells = self.scope_cells.pop().expect("index-aligned");
+        self.free_dead_scope_cells(&cells);
+        self.scopes.pop();
+        r
+    }
+
+    pub(super) fn at_depth<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        self.ctrl_depth += 1;
+        let r = f(self);
+        self.ctrl_depth -= 1;
+        r
+    }
+
+    pub(super) fn in_do<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        self.scopes.push(BTreeMap::new());
+        self.scope_cells.push(BTreeSet::new());
+        let r = f(self);
+        let cells = self.scope_cells.pop().expect("index-aligned");
+        self.free_dead_scope_cells(&cells);
+        self.scopes.pop();
+        r
+    }
+
+    pub(super) fn emit_scope_frees(&mut self, key: (NodeId, u8)) -> Result<(), LowerError> {
+        let frees = self
+            .shape
+            .do_exit_frees
+            .get(&key)
+            .cloned()
+            .unwrap_or_default();
+        self.emit_frees(&frees)?;
+        if let Some(arms) = self.shape.arm_do_exit_frees.get(&key) {
+            for e in arms {
+                self.emit_arm_free(e)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn resolve_keeps(&mut self, keeps: &[Keep]) -> Result<Vec<Reg<Ptr>>, LowerError> {
+        let mut regs = Vec::new();
+        for k in keeps {
+            match k {
+                Keep::Name(n) => {
+                    let local = self.read_var(n)?;
+                    let reg = ptr_of(local.reg).expect(
+                        "a borrower planned as a keep holds a non-pointer \
+                         register — the analyzer plans keeps only over \
+                         pointer-carrying names",
+                    );
+                    regs.push(reg);
+                }
+                Keep::Ghost(g) => {
+                    let &r = self.ghost_keeps.get(g).expect(
+                        "a housed row's keep register was never captured — \
+                         the analyzer captures every housed row's ghost \
+                         keep at mint time",
+                    );
+                    regs.push(r);
+                }
+            }
+        }
+        regs.sort_unstable_by_key(|r| r.id);
+        regs.dedup_by_key(|r| r.id);
+        Ok(regs)
+    }
+
+    pub(super) fn emit_arm_free(&mut self, e: &ArmFreeEntry) -> Result<(), LowerError> {
+        let tag = match e.tag {
+            TagSrc::If(stmt) => self.if_tag_regs.get(&stmt).copied(),
+            TagSrc::Call(expr) => self.call_tag_regs.get(&expr).copied(),
+        }
+        .expect(
+            "a mixed join's tag phi never lowered — every If/Call tag \
+             in an arm-free's extent lowers before the join",
+        );
+        let carrier = self.peek_var(&e.carrier)?;
+        if carrier.cell.is_some() {
+            return Ok(());
+        }
+        let table = ptr_of(carrier.reg)?;
+        let keep_regs = self.resolve_keeps(&e.keeps)?;
+        if keep_regs.iter().any(|k| k.id == table.id) {
+            return Ok(());
+        }
+        let c_reg = self.next_reg();
+        self.emit(bridges::load_bool(Reg::new(c_reg), e.nothing_on));
+        let eq_reg = self.next_reg();
+        self.cmp3(bridges::eq, eq_reg, tag, Reg::new(c_reg));
+        let nothing_block = self.new_block();
+        let free_block = self.new_block();
+        let cont = self.new_block();
+        self.terminate(Terminator::Branch {
+            cond: Reg::new(eq_reg),
+            true_block: nothing_block,
+            false_block: free_block,
+        });
+        self.current_block = free_block;
+        if keep_regs.is_empty() {
+            self.emit(bridges::table_free(table));
+        } else {
+            self.emit(bridges::table_free_except(table, keep_regs));
+        }
+        self.terminate(Terminator::Jump(cont));
+        self.current_block = nothing_block;
+        self.terminate(Terminator::Jump(cont));
+        self.current_block = cont;
+        Ok(())
+    }
+
+    pub(super) fn emit_rebind_releases(&mut self, stmt: &Stmt) -> Result<(), LowerError> {
+        let Some(names) = self.shape.rebind_releases.get(&stmt.id()) else {
+            return Ok(());
+        };
+        for name in names {
+            let displaced = self.peek_var(name)?;
+            if displaced.cell.is_some() {
+                continue;
+            }
+            let table = ptr_of(displaced.reg)?;
+            self.emit(bridges::table_free_detached(table));
+        }
+        Ok(())
+    }
+
+    pub(super) fn emit_frees(&mut self, frees: &[DoExitFree]) -> Result<(), LowerError> {
+        let mut plain: Vec<Reg<Ptr>> = Vec::new();
+        let mut kept: Vec<(Reg<Ptr>, Vec<Reg<Ptr>>)> = Vec::new();
+        let mut releases: Vec<Reg<Ptr>> = Vec::new();
+        for f in frees {
+            let carrier = self.peek_var(&f.carrier)?;
+            if matches!(carrier.ty, Ty::Closure(_)) {
+                panic!(
+                    "a closure value's env has one owner (its mint) — '{}' \
+                     carries a face; a face read never feeds a binding \
+                     (the Extraction Law)",
+                    f.carrier
+                );
+            }
+            if carrier.cell.is_some() {
+                continue;
+            }
+            let table = ptr_of(carrier.reg)?;
+            if f.detached {
+                releases.push(table);
+            } else if f.keeps.is_empty() {
+                plain.push(table);
+            } else {
+                kept.push((table, self.resolve_keeps(&f.keeps)?));
+            }
+        }
+
+        plain.sort_unstable_by_key(|reg| reg.id);
+        plain.dedup_by_key(|reg| reg.id);
+        let mut seen: BTreeSet<RegId> = BTreeSet::new();
+        for table in releases {
+            if seen.insert(table.id) {
+                self.emit(bridges::table_free_detached(table));
+            }
+        }
+        for (table, keeps) in kept {
+            if keeps.iter().any(|k| k.id == table.id) || !seen.insert(table.id) {
+                continue;
+            }
+            self.emit(bridges::table_free_except(table, keeps));
+        }
+        for reg in plain.into_iter().rev() {
+            if !seen.insert(reg.id) {
+                continue;
+            }
+            self.emit(bridges::table_free(reg));
+        }
+        Ok(())
+    }
+
+    pub(super) fn emit_root_frees(&mut self) -> Result<(), LowerError> {
+        for f in &self.shape.root_exit_frees {
+            for k in &f.keeps {
+                if let Keep::Name(n) = k {
+                    let local = self.read_var(n)?;
+                    let reg = ptr_of(local.reg).expect(
+                        "a borrower planned as a keep holds a non-pointer \
+                         register — the analyzer plans keeps only over \
+                         pointer-carrying names",
+                    );
+                    debug_assert!(
+                        !self.env_regs.iter().any(|e| e.id == reg.id),
+                        "an env register rode a root free's keeps — the env's one \
+                         owner is its mint"
+                    );
+                }
+            }
+        }
+        self.emit_frees(&self.shape.root_exit_frees)?;
+        let arms = self.shape.arm_root_exit_frees.clone();
+        for e in &arms {
+            self.emit_arm_free(e)?;
+        }
+        let envs = std::mem::take(&mut self.env_regs);
+        for (i, env) in envs.iter().enumerate() {
+            let mut keeps: Vec<Reg<Ptr>> = Vec::new();
+            for (&cell_id, holders) in self.binding_cells.iter() {
+                let held_here = holders.iter().any(|e| e.id == env.id);
+                let held_later = holders
+                    .iter()
+                    .any(|e| envs[i + 1..].iter().any(|later| later.id == e.id));
+                if held_here && held_later {
+                    keeps.push(Reg::new(cell_id));
+                }
+            }
+            if keeps.is_empty() {
+                self.emit(bridges::table_free(*env));
+            } else {
+                self.emit(bridges::table_free_except(*env, keeps));
+            }
+        }
+        let unheld: Vec<Reg<Ptr>> = self
+            .binding_cells
+            .iter()
+            .filter(|(_, holders)| holders.is_empty())
+            .map(|(&id, _)| Reg::<Ptr>::new(id))
+            .collect();
+        for cell in unheld {
+            self.binding_cells.remove(&cell.id);
+            self.emit(bridges::table_free(cell));
+        }
+        Ok(())
+    }
+
+    pub(super) fn emit_stmt_temp_frees(&mut self, stmt: &Stmt) {
+        let Some(sites) = self.shape.stmt_temp_frees.get(&stmt.id()) else {
+            return;
+        };
+        self.emit_site_frees(sites);
+    }
+
+    pub(super) fn emit_cond_temp_frees(&mut self, stmt: &Stmt) {
+        let Some(sites) = self.shape.cond_temp_frees.get(&stmt.id()) else {
+            return;
+        };
+        self.emit_site_frees(sites);
+    }
+
+    pub(super) fn emit_arm_temp_frees(&mut self, operand: &Expr) {
+        let Some(sites) = self.shape.arm_temp_frees.get(&operand.id()) else {
+            return;
+        };
+        self.emit_site_frees(sites);
+    }
+
+    fn emit_site_frees(&mut self, sites: &[usize]) {
+        let mut free_regs: Vec<Reg<Ptr>> = sites
+            .iter()
+            .filter_map(|site| self.handles.site_regs.get(site).map(|(reg, _)| *reg))
+            .collect();
+        free_regs.sort_unstable_by_key(|reg| reg.id);
+        free_regs.dedup_by_key(|reg| reg.id);
+        for reg in free_regs.into_iter().rev() {
+            self.emit(bridges::table_free(reg));
+        }
+    }
+
+    pub(super) fn declare_var(
+        &mut self,
+        name: String,
+        reg: AnyReg,
+        ty: Ty,
+        layout: LayoutVerdict,
+    ) -> Result<(), LowerError> {
+        let reg = string_repr(&ty, reg);
+        let boxed = matches!(
+            ty,
+            Ty::Int | Ty::Flt | Ty::Bool | Ty::Str | Ty::Any | Ty::Closure(_) | Ty::Tbl(_)
+        ) && self
+            .captured
+            .contains(&(self.cur_walk_depth(), name.clone()));
+        let (bind_reg, cell) = if boxed {
+            let box_id = self.next_reg();
+            let box_reg = Reg::new(box_id);
+            let flags = NewFlags {
+                sparse: false,
+                contains_tables: matches!(ty, Ty::Tbl(_)),
+                len_policy: LenPolicy::Reserve,
+            };
+            self.emit(bridges::table_new(box_reg, ty.clone(), flags));
+            let idx = self.next_reg();
+            self.emit(bridges::load_int(Reg::new(idx), 0));
+            self.table_set(box_reg, TableKey::Int(Reg::new(idx)), reg, &ty)?;
+            self.binding_cells.insert(box_id, Vec::new());
+            self.scope_cells
+                .last_mut()
+                .expect("scopes and scope_cells stay index-aligned")
+                .insert(box_id);
+            (AnyReg::Ptr(box_reg), Some(box_reg))
+        } else {
+            (reg, None)
+        };
+        self.push_dbg_bind(&name, bind_reg, None);
+        self.scopes.last_mut().unwrap().insert(
+            name,
+            Local {
+                reg: bind_reg,
+                cell,
+                capture: None,
+                ty,
+                layout,
+            },
+        );
+        Ok(())
+    }
+
+    pub(super) fn declare_cell_view(
+        &mut self,
+        name: String,
+        cell: Reg<Ptr>,
+        ty: Ty,
+        layout: LayoutVerdict,
+    ) {
+        self.push_dbg_bind(&name, AnyReg::Ptr(cell), None);
+        self.scopes.last_mut().unwrap().insert(
+            name,
+            Local {
+                reg: AnyReg::Ptr(cell),
+                cell: Some(cell),
+                capture: None,
+                ty,
+                layout,
+            },
+        );
+    }
+
+    pub(super) fn update_var(
+        &mut self,
+        name: &str,
+        reg: AnyReg,
+        ty: Ty,
+        layout: LayoutVerdict,
+    ) -> Result<(), LowerError> {
+        let reg = string_repr(&ty, reg);
+        let target = self
+            .scopes
+            .iter()
+            .rposition(|s| s.contains_key(name))
+            .ok_or_else(|| LowerError(Diagnostic::lower("Undeclared variable")))?;
+        let depth = self.scopes[target]
+            .get(name)
+            .and_then(|l| l.capture)
+            .unwrap_or(target);
+        self.update_var_at(name, depth, reg, ty, layout)
+    }
+
+    fn update_var_at(
+        &mut self,
+        name: &str,
+        depth: usize,
+        reg: AnyReg,
+        ty: Ty,
+        layout: LayoutVerdict,
+    ) -> Result<(), LowerError> {
+        let Some(scope) = self.scopes.get_mut(depth) else {
+            return Ok(());
+        };
+        let Some(local) = scope.get(name) else {
+            return Ok(());
+        };
+        let cell = local.cell;
+        let redirect = local.capture;
+        let local_ty = local.ty.clone();
+        if let Some(cell) = cell {
+            let reg = string_repr(&local_ty, reg);
+            let idx = self.next_reg();
+            self.emit(bridges::load_int(Reg::new(idx), 0));
+            self.table_set(cell, TableKey::Int(Reg::new(idx)), reg, &local_ty)?;
+            let local = self.scopes[depth].get_mut(name).expect("checked above");
+            local.layout = layout;
+            return Ok(());
+        }
+        if let Some(owner) = redirect {
+            return self.update_var_at(name, owner, reg, ty, layout);
+        }
+        let reg = string_repr(&ty, reg);
+        let local = self.scopes[depth].get_mut(name).expect("checked above");
+        local.reg = reg;
+        local.ty = ty;
+        local.layout = layout;
+        self.push_dbg_bind(name, reg, None);
+        Ok(())
+    }
+
+    pub(super) fn read_var(&mut self, name: &str) -> Result<Local, LowerError> {
+        let mut local = self.peek_var(name)?;
+        while let Some(owner) = local.capture {
+            local = self.scopes[owner]
+                .get(name)
+                .cloned()
+                .ok_or_else(|| LowerError(Diagnostic::lower("Undeclared variable")))?;
+        }
+        let reg = local.reg;
+        let cell = local.cell;
+        let ty = local.ty;
+        let layout = local.layout;
+        let mut local = Local {
+            reg,
+            cell: None,
+            capture: None,
+            ty,
+            layout,
+        };
+        if let Some(cell) = cell {
+            local.cell = Some(cell);
+            return Ok(self.load_cell_local(&local, cell));
+        }
+        Ok(local)
+    }
+
+    pub(super) fn peek_var(&self, name: &str) -> Result<Local, LowerError> {
+        for scope in self.scopes.iter().rev() {
+            if let Some(local) = scope.get(name) {
+                let mut local = local.clone();
+                while let Some(owner) = local.capture {
+                    local = self.scopes[owner]
+                        .get(name)
+                        .cloned()
+                        .ok_or_else(|| LowerError(Diagnostic::lower("Undeclared variable")))?;
+                }
+                return Ok(local);
+            }
+        }
+        Err(LowerError(Diagnostic::lower("Undeclared variable")))
+    }
+
+    fn load_cell_local(&mut self, local: &Local, cell: Reg<Ptr>) -> Local {
+        let idx = self.next_reg();
+        self.emit(bridges::load_int(Reg::new(idx), 0));
+        let out = self.next_reg();
+        let v = self.table_get(out, cell, TableKey::Int(Reg::new(idx)), &local.ty);
+        Local {
+            reg: v,
+            cell: Some(cell),
+            capture: None,
+            ty: local.ty.clone(),
+            layout: local.layout,
+        }
+    }
+
+    pub(super) fn read_var_at(&self, name: &str, depth: usize) -> Local {
+        let scope = self.scopes.get(depth).unwrap_or_else(|| {
+            panic!(
+                "capture '{name}' resolves to walk-scope {depth}, but \
+                 this scope stack holds only {} — the checker recorded \
+                 the capture on its walk stack and the lowerer's stack \
+                 drifted beneath it: a structural desync, not a \
+                 program error",
+                self.scopes.len()
+            );
+        });
+        scope
+            .get(name)
+            .unwrap_or_else(|| {
+                panic!(
+                    "capture '{name}' has no binding at its recorded \
+                 walk-scope {depth} — the checker's chain and this \
+                 scope stack disagree on where the name lives: a \
+                 structural desync, not a program error"
+                );
+            })
+            .clone()
+    }
+
+    pub(super) fn has_var(&self, name: &str) -> bool {
+        for scope in self.scopes.iter().rev() {
+            if scope.contains_key(name) {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub(super) fn holds_value(&self, name: &str) -> bool {
+        self.peek_var(name)
+            .is_ok_and(|local| !matches!(local.ty, Ty::Unknown(_)))
+    }
+
+    fn null_moved(&mut self, src: &str) -> Result<(), LowerError> {
+        let local = self.peek_var(src)?;
+        if local.cell.is_some() {
+            return Ok(());
+        }
+        let null_reg = self.next_reg();
+        self.emit(bridges::load_null(Reg::new(null_reg)));
+        self.update_var(
+            src,
+            AnyReg::Ptr(Reg::new(null_reg)),
+            local.ty.clone(),
+            local.layout,
+        )
+    }
+
+    pub(super) fn null_moves_of(&mut self, stmt: &Stmt) -> Result<(), LowerError> {
+        if let Some(srcs) = self.shape.move_poisons.get(&stmt.id()) {
+            for src in srcs.clone() {
+                self.null_moved(&src)?;
+            }
+        }
+        Ok(())
+    }
+}

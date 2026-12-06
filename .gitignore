@@ -1,0 +1,6 @@
+/target
+*.ll
+libalm_out.so
+alm_out
+.alm_trace.bin
+.alm_rt_trace.bin
