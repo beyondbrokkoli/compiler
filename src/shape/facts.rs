@@ -37,6 +37,15 @@ impl DoExitFree {
             detached: true,
         }
     }
+
+    pub fn release_with_keeps(site: usize, carrier: String, keeps: Vec<Keep>) -> Self {
+        Self {
+            site,
+            carrier,
+            keeps,
+            detached: true,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -193,7 +202,9 @@ pub struct ShapeFacts {
     pub ctor_ghost_keeps: BTreeMap<NodeId, Vec<(usize, usize)>>,
     pub displace_keeps: BTreeMap<NodeId, Vec<Keep>>,
     pub release_sites: BTreeSet<NodeId>,
+    pub release_keeps: BTreeMap<NodeId, Vec<Keep>>,
     pub rebind_releases: BTreeMap<NodeId, BTreeSet<String>>,
+    pub rebind_release_keeps: BTreeMap<(NodeId, String), Vec<Keep>>,
     pub arm_free_sites: BTreeMap<NodeId, Vec<ArmFreeEntry>>,
     pub arm_rebind_frees: BTreeMap<NodeId, Vec<ArmFreeEntry>>,
     pub arm_do_exit_frees: BTreeMap<(NodeId, u8), Vec<ArmFreeEntry>>,

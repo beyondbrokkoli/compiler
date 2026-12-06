@@ -443,6 +443,38 @@ pub unsafe extern "C" fn alm_tbl_free_detached(t: *mut AlmTable) {
     unsafe { free_tbl(t, &[]) };
 }
 
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn alm_tbl_free_detached_keep(
+    t: *mut AlmTable,
+    keeps: *const *mut AlmTable,
+    n: usize,
+) {
+    if t.is_null() {
+        return;
+    }
+    let raw = unsafe { t.cast::<RawAlmTable>().read() };
+    if raw.esize == FREE_POISON_ESIZE {
+        alm_fatal!(
+            "alm fatal: release of an already released row {:p} — a borrower's \
+             death reached a row its housing freed first",
+            t
+        );
+    }
+    if raw.detached == 0 {
+        return;
+    }
+    let keeps: &[*mut AlmTable] = if keeps.is_null() {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(keeps, n) }
+    };
+    unsafe { (*t).detached = 0 };
+    if !keeps.is_empty() {
+        unsafe { mark_kept_descendants(t, keeps) };
+    }
+    unsafe { free_tbl(t, keeps) };
+}
+
 unsafe fn set_core<C: CellRepr>(
     t: *mut AlmTable,
     index: i64,

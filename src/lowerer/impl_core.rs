@@ -287,7 +287,19 @@ impl<'a> IrLowerer<'a> {
                 continue;
             }
             let table = ptr_of(displaced.reg)?;
-            self.emit(bridges::table_free_detached(table));
+            if let Some(keeps) = self
+                .shape
+                .rebind_release_keeps
+                .get(&(stmt.id(), name.clone()))
+            {
+                let keep_regs = self.resolve_keeps(keeps)?;
+                if keep_regs.iter().any(|k| k.id == table.id) {
+                    continue;
+                }
+                self.emit(bridges::table_free_detached_keep(table, keep_regs));
+            } else {
+                self.emit(bridges::table_free_detached(table));
+            }
         }
         Ok(())
     }
@@ -296,6 +308,7 @@ impl<'a> IrLowerer<'a> {
         let mut plain: Vec<Reg<Ptr>> = Vec::new();
         let mut kept: Vec<(Reg<Ptr>, Vec<Reg<Ptr>>)> = Vec::new();
         let mut releases: Vec<Reg<Ptr>> = Vec::new();
+        let mut releases_kept: Vec<(Reg<Ptr>, Vec<Reg<Ptr>>)> = Vec::new();
         for f in frees {
             let carrier = self.peek_var(&f.carrier)?;
             if matches!(carrier.ty, Ty::Closure(_)) {
@@ -310,8 +323,10 @@ impl<'a> IrLowerer<'a> {
                 continue;
             }
             let table = ptr_of(carrier.reg)?;
-            if f.detached {
+            if f.detached && f.keeps.is_empty() {
                 releases.push(table);
+            } else if f.detached {
+                releases_kept.push((table, self.resolve_keeps(&f.keeps)?));
             } else if f.keeps.is_empty() {
                 plain.push(table);
             } else {
@@ -322,6 +337,12 @@ impl<'a> IrLowerer<'a> {
         plain.sort_unstable_by_key(|reg| reg.id);
         plain.dedup_by_key(|reg| reg.id);
         let mut seen: BTreeSet<RegId> = BTreeSet::new();
+        for (table, keeps) in releases_kept {
+            if keeps.iter().any(|k| k.id == table.id) || !seen.insert(table.id) {
+                continue;
+            }
+            self.emit(bridges::table_free_detached_keep(table, keeps));
+        }
         for table in releases {
             if seen.insert(table.id) {
                 self.emit(bridges::table_free_detached(table));

@@ -1,23 +1,26 @@
-# Card 8a · S9.4 — the descendant borrower outliving its base's
-# borrower: the defect, pinned before the fix.
-# outer borrows a[0]'s row; s borrows a row inside it (a lend — s's
-# ghost's base is outer's ghost, the base→descendant edge the mint
-# records). The store a[0] = {…} displaces outer's row and the S5 keep
-# spares and marks it detached; outer's nil-drop then frees it through
-# the detached lane — and alm_tbl_free_detached passes no keeps, so
-# free_tbl walks the whole tree and frees the row s still borrows.
-# print(s[0]) dies with the released-row fatal (the load face shares
-# the store wording — S2's documented misnomer). The walk cannot see
-# the death order today: the release planner plans no descendant
-# keeps, so the hazard is loud at runtime, never silent.
-# Card 8b's design note lives in STATUS (S9.4 amendment, this card's
-# commit): a release of a borrower must spare the rows live bindings
-# still borrow — free-except-keeps at the release, the third site for
-# the keeps shape after the displacement store and the root drain.
-# Default-lane facts. The compile accepts, the exe dies with the
-# released-row fatal, and the Luas fail earlier on their own nil
-# indexing (a[0] is nil there — outer is nil before s's read).
+# Card 8b · S9.4 — the descendant borrower outliving its base's
+# borrower: the fatal flips to a correct lowering.
+# The release of a detached row now carries the descendant keeps: at
+# every release site (the nil-drop, the rebind drop, the scope exits
+# and the root drain) the planner scans the live bindings for ghosts
+# whose mint-base closure reaches the dying ghost — by id or by
+# same_row, so a lend through a different mint over the same cell
+# matches too — and their registers ride the release as keeps. The
+# runtime's new face alm_tbl_free_detached_keep(t, keeps, n) keeps the
+# detached byte's gate (a release only fires when the row was really
+# displaced), marks the kept rows detached (mark_kept_descendants),
+# and frees the rest of the tree; the survivors' own deaths free their
+# rows through the detached lane. emit_frees orders the kept releases
+# before the plain ones — the marking must land before a survivor's
+# free_detached can fire. The one-level lend is the deepest shape the
+# dialect admits: a's cells hold at most Tbl(Tbl(Int)) (the cell-kind
+# law), so the two-level lend is unwritable and the keeps recursion
+# never runs deeper than the measured shape.
+# Default-lane facts. The compile accepts, the exe prints 1, and the
+# exe lane's leak oracle passes. The Luas still fail on the source
+# (outer indexes a nil under 1-based indexing), so they cannot
+# arbitrate (pair-none on every lane, no split pin applies).
 alm: accept
-exe: fatal /alm fatal: store through a released row — its housing was already overwritten/
+exe: out /1/
 lua54: fails /attempt to index a nil value %(local 'outer'%)/
 luajit: fails /attempt to index local 'outer' %(a nil value%)/

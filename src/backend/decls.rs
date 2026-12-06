@@ -28,6 +28,7 @@ runtime_symbols! {
     TblFreeExcept => "alm_tbl_free_except" => "declare void @alm_tbl_free_except(ptr, ptr)",
     TblFreeExceptN => "alm_tbl_free_except_n" => "declare void @alm_tbl_free_except_n(ptr, ptr, i64)",
     TblFreeDetached => "alm_tbl_free_detached" => "declare void @alm_tbl_free_detached(ptr)",
+    TblFreeDetachedKeep => "alm_tbl_free_detached_keep" => "declare void @alm_tbl_free_detached_keep(ptr, ptr, i64)",
     TblGet => "alm_tbl_get" => "declare void @alm_tbl_get(ptr, i64, ptr, i64)",
     TblSet => "alm_tbl_set" => "declare void @alm_tbl_set(ptr, i64, ptr)",
     TblSetRow => "alm_tbl_set_row" => "declare void @alm_tbl_set_row(ptr, i64, ptr)",

@@ -318,6 +318,41 @@ pub fn generate_llvm_ir(program: &IrProgram) -> Result<String, Vec<Diagnostic>> 
                         table.id
                     ));
                 }
+                Instr::TableFreeDetachedKeep { table, keeps } => {
+                    assert!(
+                        !keeps.is_empty(),
+                        "a TableFreeDetachedKeep with no keeps — a plain \
+                         TableFreeDetached is the instruction for that"
+                    );
+                    decls.need(SymId::TblFreeDetachedKeep);
+                    let f = ks;
+                    ks += 1;
+                    allocas.push_str(&format!(
+                        "  %kf{f} = alloca [{n} x ptr]\n",
+                        f = f,
+                        n = keeps.len()
+                    ));
+                    for (i, k) in keeps.iter().enumerate() {
+                        code.push_str(&format!(
+                            "  %kf{f}.s{i} = getelementptr inbounds [{n} x ptr], ptr %kf{f}, i64 0, i64 {i}\n",
+                            f = f,
+                            n = keeps.len(),
+                            i = i
+                        ));
+                        code.push_str(&format!(
+                            "  store ptr %v{k}, ptr %kf{f}.s{i}\n",
+                            k = k.id,
+                            f = f,
+                            i = i
+                        ));
+                    }
+                    code.push_str(&format!(
+                        "  call void @alm_tbl_free_detached_keep(ptr %v{t}, ptr %kf{f}, i64 {n})\n",
+                        t = table.id,
+                        f = f,
+                        n = keeps.len()
+                    ));
+                }
                 Instr::TableFreeExcept { table, keeps } => {
                     if keeps.len() == 1 {
                         decls.need(SymId::TblFreeExcept);

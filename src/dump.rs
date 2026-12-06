@@ -514,7 +514,14 @@ pub fn render_shape(facts: &ShapeFacts, ast: &[Stmt]) -> String {
     if !facts.release_sites.is_empty() {
         emitf("release-sites:".into());
         for stmt in &facts.release_sites {
-            emitf(format!("  @line {}", line_of(*stmt)));
+            match facts.release_keeps.get(stmt) {
+                Some(keeps) if !keeps.is_empty() => emitf(format!(
+                    "  @line {} keeps: {}",
+                    line_of(*stmt),
+                    render_keeps(keeps)
+                )),
+                _ => emitf(format!("  @line {}", line_of(*stmt))),
+            }
         }
     }
 

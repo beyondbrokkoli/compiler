@@ -340,6 +340,10 @@ pub fn table_free_detached(table: Reg<Ptr>) -> Instruction {
     Instruction(Instr::TableFreeDetached { table })
 }
 
+pub fn table_free_detached_keep(table: Reg<Ptr>, keeps: Vec<Reg<Ptr>>) -> Instruction {
+    Instruction(Instr::TableFreeDetachedKeep { table, keeps })
+}
+
 pub fn sys_alloc_count(target: Reg<Int>) -> Instruction {
     Instruction(Instr::SysAllocCount { target })
 }

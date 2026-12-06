@@ -188,6 +188,50 @@ impl Analyzer {
         )
     }
 
+    pub(super) fn release_descendant_keeps(
+        &self,
+        dying: impl Iterator<Item = usize>,
+        depth: usize,
+        name: &str,
+    ) -> (Vec<super::facts::Keep>, Vec<usize>) {
+        let dying: Vec<usize> = dying.filter(is_ghost).collect();
+        if dying.is_empty() {
+            return (Vec::new(), Vec::new());
+        }
+        let mut keeps: Vec<super::facts::Keep> = Vec::new();
+        let mut survivors: Vec<usize> = Vec::new();
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        for (d, scope) in self.walk.scopes.iter().enumerate() {
+            for (n, ts) in scope {
+                if d == depth && n == name {
+                    continue;
+                }
+                if value_kind(&ts.shape.ty) {
+                    continue;
+                }
+                let mut hit = false;
+                for &g in ts.shape.aliases.iter().filter(|s| is_ghost(s)) {
+                    let mut closure = BTreeSet::new();
+                    self.ghost_base_closure(g, &mut closure);
+                    let descends = dying.iter().any(|dg| {
+                        closure.contains(dg)
+                            || closure
+                                .iter()
+                                .any(|b| is_ghost(b) && self.same_row(*b, *dg))
+                    });
+                    if descends {
+                        hit = true;
+                        survivors.push(g);
+                    }
+                }
+                if hit && seen.insert(n.clone()) {
+                    keeps.push(super::facts::Keep::Name(n.clone()));
+                }
+            }
+        }
+        (keeps, survivors)
+    }
+
     pub(super) fn drop_reference(
         &mut self,
         rec: Gate,
@@ -309,6 +353,16 @@ impl Analyzer {
                 for &r in &roots {
                     self.mark_claimed(r, &keeps);
                 }
+            } else if detached {
+                let (keeps, survivors) =
+                    self.release_descendant_keeps(roots.iter().copied(), depth, name);
+                if keeps.is_empty() {
+                    mint_release(self);
+                } else {
+                    self.own.release_sites.insert(stmt.id());
+                    self.own.release_keeps.insert(stmt.id(), keeps);
+                    self.lattice.detached_ghosts.extend(survivors);
+                }
             } else {
                 mint_release(self);
             }
@@ -406,7 +460,26 @@ impl Analyzer {
             )
         });
         if has_ghost && housed {
-            mint_release(self);
+            if detached {
+                let (keeps, survivors) = self.release_descendant_keeps(
+                    died.iter().copied().filter(is_ghost),
+                    _depth,
+                    name,
+                );
+                if keeps.is_empty() {
+                    mint_release(self);
+                } else {
+                    self.own
+                        .rebind_releases
+                        .entry(stmt.id())
+                        .or_default()
+                        .insert(name.to_string());
+                    self.own
+                        .rebind_release_keeps
+                        .insert((stmt.id(), name.to_string()), keeps);
+                    self.lattice.detached_ghosts.extend(survivors);
+                }
+            }
             return Ok(());
         }
         let mut harm: BTreeSet<usize> = BTreeSet::new();

@@ -145,19 +145,26 @@ impl Analyzer {
             .collect();
 
         let mut frees: Vec<super::facts::DoExitFree> = Vec::new();
-        let release: Vec<Option<usize>> = batch
-            .iter()
-            .map(|b| {
-                b.ghosts
+        for (i, b) in batch.iter().enumerate() {
+            if covered_flags[i] {
+                if let Some(ghost) = b
+                    .ghosts
                     .iter()
                     .copied()
                     .find(|g| self.lattice.detached_ghosts.contains(g))
-            })
-            .collect();
-        for (i, b) in batch.iter().enumerate() {
-            if covered_flags[i] {
-                if let Some(ghost) = release[i] {
-                    frees.push(super::facts::DoExitFree::release(ghost, b.name.clone()));
+                {
+                    let (keeps, survivors) =
+                        self.release_descendant_keeps(b.ghosts.iter().copied(), depth, &b.name);
+                    if keeps.is_empty() {
+                        frees.push(super::facts::DoExitFree::release(ghost, b.name.clone()));
+                    } else {
+                        self.lattice.detached_ghosts.extend(survivors);
+                        frees.push(super::facts::DoExitFree::release_with_keeps(
+                            ghost,
+                            b.name.clone(),
+                            keeps,
+                        ));
+                    }
                 }
                 continue;
             }

@@ -132,6 +132,10 @@ pub enum Instr {
     TableFreeDetached {
         table: Reg<Ptr>,
     },
+    TableFreeDetachedKeep {
+        table: Reg<Ptr>,
+        keeps: Vec<Reg<Ptr>>,
+    },
 
     SysAllocCount {
         target: Reg<Int>,

@@ -129,7 +129,15 @@ impl<'a> IrLowerer<'a> {
                     }
                     if self.shape.release_sites.contains(&stmt.id()) && local.cell.is_none() {
                         let table = ptr_of(local.reg)?;
-                        self.emit(bridges::table_free_detached(table));
+                        if let Some(keeps) = self.shape.release_keeps.get(&stmt.id()) {
+                            let keep_regs = self.resolve_keeps(keeps)?;
+                            if keep_regs.iter().any(|k| k.id == table.id) {
+                            } else {
+                                self.emit(bridges::table_free_detached_keep(table, keep_regs));
+                            }
+                        } else {
+                            self.emit(bridges::table_free_detached(table));
+                        }
                     }
                     if let Some(arms) = self.shape.arm_free_sites.get(&stmt.id()) {
                         for e in arms {

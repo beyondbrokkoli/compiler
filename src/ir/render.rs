@@ -398,6 +398,19 @@ fn write_instr(
         Instr::TableFreeDetached { table } => {
             let _ = writeln!(out, "  table-free-detached %v{}", table.id);
         }
+        Instr::TableFreeDetachedKeep { table, keeps } => {
+            assert!(
+                !keeps.is_empty(),
+                "a TableFreeDetachedKeep with no keeps — a plain \
+                 TableFreeDetached is the instruction for that"
+            );
+            out.push_str(&format!("  table-free-detached %v{} keep", table.id));
+            for keep in keeps {
+                let _ = write!(out, " %v{},", keep.id);
+            }
+            out.pop();
+            out.push('\n');
+        }
         Instr::SysAllocCount { target } => {
             let _ = writeln!(out, "  %v{} = sys-alloc-count", target.id);
         }
