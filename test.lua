@@ -20,7 +20,10 @@
 -- "panicked at") — is its own verdict, red on every lane and on probes
 -- too: an aborting case cannot be green, and --freeze dies on it
 -- instead of pinning the crash. A refusal pattern may not be empty:
--- it would match anything. And the tree is guarded against the binary
+-- it would match anything — and no pin's pattern may be malformed: a
+-- pattern that cannot compile dies at its line at load, never as a
+-- mid-gate error whose arrival depends on the subject it traverses.
+-- And the tree is guarded against the binary
 -- it runs: a source of the resolved binary (src/,
 -- crates/alm-abi, crates/alm-driver, the manifests) newer than that
 -- binary, or a file under crates/alm-rt newer than the runtime the
@@ -495,6 +498,31 @@ end
 local PAT_MAGIC = "[%%%(%)%[%]%.%+%-%*%?%^%$]"
 local function pat(s) return (s:gsub(PAT_MAGIC, "%%%0")) end
 
+-- a pin's pattern must compile: whether a malformed pattern errors is
+-- a property of the subject it traverses (a[ never reaches its [
+-- against a stderr with no 'a'), so an unvalidated pin fails at a
+-- different place on every run — a mid-gate traceback or a plain
+-- mismatch, decided by the bytes, never by the pin. The probe carries
+-- every byte value plus doubled letters and digits: a literal prefix
+-- short enough to hand-write finds its match and the traversal
+-- reaches what is broken.
+local PROBE = (function()
+  local t = {}
+  for b = 1, 255 do t[#t + 1] = string.char(b) end
+  for _ = 1, 2 do
+    for b = 48, 57 do t[#t + 1] = string.char(b) end
+    for b = 97, 122 do t[#t + 1] = string.char(b) end
+  end
+  return table.concat(t)
+end)()
+
+local function pin_pattern(name, ln, p)
+  local ok, err = pcall(string.find, PROBE, p)
+  if not ok then
+    die(name .. ".want line " .. ln .. ": pattern does not compile: /" .. p .. "/\n" .. err)
+  end
+end
+
 -- an interpreter's failure line is `<bin>: <path>:<line>: <the message>`;
 -- the pin carries the message, never the path or the line number
 local function fail_core(err)
@@ -524,6 +552,7 @@ local function load_want(name)
           if not p then bad() end
           if p == "" then die(name .. ".want line " .. ln
             .. ": empty refusal pattern — it would match anything") end
+          pin_pattern(name, ln, p)
           w.alm, w.alm_pat = "refuse", p
         end
       elseif key == "exe" then
@@ -533,6 +562,7 @@ local function load_want(name)
           if not kind or (kind ~= "out" and kind ~= "fatal") then bad() end
           if p == "" then die(name .. ".want line " .. ln
             .. ": empty exe pattern — it would match anything") end
+          pin_pattern(name, ln, p)
           w.exe, w.exe_pat = kind, p
         end
       elseif key == "lua54" or key == "luajit" then
@@ -543,6 +573,7 @@ local function load_want(name)
           if not kind or (kind ~= "out" and kind ~= "fails") then bad() end
           if p == "" then die(name .. ".want line " .. ln
             .. ": empty lua pattern — it would match anything") end
+          pin_pattern(name, ln, p)
           w[slot], w[slot .. "_pat"] = kind, p
         end
       elseif key == "pair" then
