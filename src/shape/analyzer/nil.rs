@@ -6,7 +6,7 @@
 //! nothing (the design's ungated movement is deferred to D1).
 
 use super::facts::NilKey;
-use super::{Analyzer, GhostKey, Recorded};
+use super::{Analyzer, GhostKey};
 use crate::ast::{Expr, NodeId};
 use crate::shape::core::{is_ghost, is_root};
 use crate::shape::helpers::const_key_value;
@@ -134,7 +134,7 @@ impl Analyzer {
     /// A const-key read is a candidate: proven absent only if every site
     /// it can read still proves the key absent after convergence. The
     /// sites are stored RAW — root/boundary sentinels and ghosts resolve
-    /// at evaluation time (the Recorded impl below), never here: a
+    /// at evaluation time (the evaluation below), never here: a
     /// record-time filter_map would silently drop a root site from a
     /// mixed set and prove absence past a boundary assignment, and an
     /// unresolved ghost would be lost if its ghost_site entry lands on a
@@ -157,7 +157,7 @@ impl Analyzer {
     }
 }
 
-impl Recorded {
+impl Analyzer {
     /// The post-fixpoint evaluation: a candidate read is in nil_reads
     /// when every (site, key) pair still proves absence — not escaped,
     /// no dynamic write in the key's lane, the key unwritten. The

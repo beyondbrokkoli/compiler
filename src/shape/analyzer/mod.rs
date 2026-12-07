@@ -572,6 +572,16 @@ pub fn analyze(ctx: &AnalysisContext<'_>, walk_pins: bool, surface: &Surface) ->
         }
     }
 
+    // The Absent fact evaluates the moment the fixpoint converges —
+    // before the checker starts (13d's phase-order law): every type
+    // decision must see the proven-absent reads on the first try, and
+    // the repr law (store_value / OrdPair panic on mismatch) leaves no
+    // second chance. The accumulators are complete here: the recorders
+    // are flag-gated, never recording-gated, so every fixpoint pass
+    // contributed, and the recorded pass below replays the same
+    // converged events into idempotent unions.
+    let nil_reads = a.evaluate_nil_reads();
+
     let adopt_lines: BTreeMap<String, usize> = {
         let mut m = BTreeMap::new();
         for scope in a.walk.scopes.iter() {
@@ -667,7 +677,7 @@ pub fn analyze(ctx: &AnalysisContext<'_>, walk_pins: bool, surface: &Surface) ->
     omni::finish();
 
     let mut facts = a
-        .into_recorded(adopt_lines, static_elems, elems_diags, chk_facts)
+        .into_recorded(adopt_lines, static_elems, elems_diags, chk_facts, nil_reads)
         .into_facts();
     facts.fn_touched = ctx.fn_touched.clone();
     facts.check_row_reads();
@@ -754,6 +764,9 @@ struct Recorded {
     static_elems: Vec<crate::shape::Ty>,
     elems_diags: Vec<Diagnostic>,
     chk: checker::CheckFacts,
+    // evaluated pre-checker (the phase-order law above), carried here
+    // so into_facts emits the same set the checker consumed
+    nil_reads: BTreeSet<NodeId>,
 }
 
 impl Analyzer {
@@ -763,6 +776,7 @@ impl Analyzer {
         static_elems: Vec<crate::shape::Ty>,
         elems_diags: Vec<Diagnostic>,
         chk: checker::CheckFacts,
+        nil_reads: BTreeSet<NodeId>,
     ) -> Recorded {
         Recorded {
             ledger: self.ledger,
@@ -779,6 +793,7 @@ impl Analyzer {
             static_elems,
             elems_diags,
             chk,
+            nil_reads,
         }
     }
 
@@ -849,7 +864,7 @@ impl Recorded {
         diagnostics.append(&mut self.elems_diags);
         diagnostics.append(&mut self.chk.diagnostics);
 
-        let nil_reads = self.evaluate_nil_reads();
+        let nil_reads = self.nil_reads;
 
         let substitutions = self.lattice.unknowns.take_subs();
 
