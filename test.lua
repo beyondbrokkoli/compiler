@@ -49,6 +49,13 @@
 -- split:?, red. `shift: off` runs the verbatim file everywhere
 -- (dialect cases: position-encoding output, sparse-key probes).
 --
+-- The Lua-side copy: the dialect's sys_alloc_count()/sys_exec_count()
+-- read runtime counters no real Lua has, so the copy the Luas run
+-- defines the counters a source names as no-ops. The alm lanes never
+-- see it (a local would shadow the real builtin); a count that reaches
+-- the output cannot agree and splits, red — the shim buys arbitration
+-- of the program, never agreement of counters.
+--
 -- The matrix: every case runs on every surface — 32 toggle
 -- combinations (the five independent flags) plus the two compat
 -- presets = 34 lanes. A .want may trim: `matrix: minimal` = default +
@@ -505,7 +512,45 @@ local function write_shifted(src, name)
   local g = assert(io.open(path, "w"))
   g:write(shift_up(text, name))
   g:close()
+  return path, text
+end
+
+-- the Lua-arbiter copy. The dialect's sys_alloc_count()/sys_exec_count()
+-- read runtime counters (crates/alm-rt's ALLOC_COUNT, the exec count)
+-- that no real Lua has: a case naming one is pair-none today — the Luas
+-- die `attempt to call a nil value` — and alm's stdout grades without
+-- consensus. The copy the Luas run therefore defines the counters the
+-- source names as no-ops, one local each before the program; alm lanes
+-- never see it (a local would shadow the real builtin). A count that
+-- reaches the output cannot agree — alm counts real allocations, the
+-- Luas print 0 — and surfaces as a split, red: the shim buys arbitration
+-- of the program, never agreement of counters. Same scratch laws as the
+-- shifted file: pid-scoped, written only when a counter is named.
+local function write_luaarb(text, name)
+  local shims = {}
+  if text:find("sys_alloc_count", 1, true) then
+    shims[#shims + 1] = "local sys_alloc_count = function() return 0 end"
+  end
+  if text:find("sys_exec_count", 1, true) then
+    shims[#shims + 1] = "local sys_exec_count = function() return 0 end"
+  end
+  if #shims == 0 then return nil end
+  ensure_scratch()
+  local path = SCRATCH .. "/" .. name .. "." .. PID .. ".lx.lua"
+  local g = assert(io.open(path, "w"))
+  g:write(table.concat(shims, "\n") .. "\n" .. text)
+  g:close()
   return path
+end
+
+-- the arb copy is what the Luas run, so the shim derives from its bytes
+-- (the materialization when the shift is on, the verbatim file when not)
+local function luaarb_for(arb, src, shifton, name)
+  local f = io.open(shifton and arb or src, "r")
+  if not f then return arb end
+  local text = f:read("*a")
+  f:close()
+  return write_luaarb(text, name) or arb
 end
 
 -- the rewriter guards itself before anything runs: a broken shift
@@ -834,7 +879,7 @@ local function verdict_of(check, run, pair, surface, check_only, pinned, default
   return "split:?"
 end
 
-local function observe(name, src, arb, matrix_mode, check_only, pinned)
+local function observe(name, src, arb, luaarb, matrix_mode, check_only, pinned)
   ensure_scratch()
   -- the workdir is PID-scoped and wiped at the start of every observe;
   -- whether it survives the case is the caller's law (a red case keeps
@@ -842,14 +887,17 @@ local function observe(name, src, arb, matrix_mode, check_only, pinned)
   local workdir = SCRATCH .. "/" .. name .. "." .. PID
   os.execute("rm -rf " .. shq(workdir))
   local lanes = combos(matrix_mode)
-  -- the Luas always arbitrate the base-1 materialization (arb); every
-  -- --index-base=1 alm lane runs those same bytes, the rest run the
-  -- verbatim file. One surviving interpreter arbitrates too (sole):
+  -- the Luas always arbitrate the Lua-side copy (luaarb: the base-1
+  -- materialization, plus the counter shim when the source names a
+  -- dialect counter); every --index-base=1 alm lane runs the bare
+  -- materialization (arb), the rest the verbatim file. One surviving
+  -- interpreter arbitrates too (sole):
   -- weaker than a two-Lua consensus, never wasted. pair-none is
   -- distinguished: both failing the source (a case property, needs
   -- `oracle: lua-fails`) vs an interpreter missing (environment).
-  local l54 = HAVE54 and interp(LUA54, arb) or nil
-  local ljit = HAVEJIT and interp(LUAJIT, arb) or nil
+  local luasrc = luaarb or arb
+  local l54 = HAVE54 and interp(LUA54, luasrc) or nil
+  local ljit = HAVEJIT and interp(LUAJIT, luasrc) or nil
   local pair
   if l54 and ljit then
     if l54.kind == "ran" and ljit.kind == "ran" then
@@ -1093,7 +1141,8 @@ local function freeze_text(src, want, no_shift)
   -- covers the first freeze of a not-yet-declared dialect probe
   local shifton = (not want or want.shift ~= "off") and not no_shift
   local arb = shifton and write_shifted(src, "__freeze") or src
-  local obs = observe("__freeze", src, arb, "off", false, nil)
+  local luaarb = luaarb_for(arb, src, shifton, "__freeze")
+  local obs = observe("__freeze", src, arb, luaarb, "off", false, nil)
   local d = obs.details[1]
   local w = {}
   -- record the mode observed: a re-freeze of a dialect case must not
@@ -1167,6 +1216,7 @@ local function freeze_text(src, want, no_shift)
   -- a successful freeze leaves no scratch behind; a dying one leaves
   -- its artifacts for inspection
   if arb ~= src then os.remove(arb) end
+  if luaarb ~= arb and luaarb ~= src then os.remove(luaarb) end
   os.execute("rm -rf " .. shq(SCRATCH .. "/__freeze." .. PID))
   return table.concat(w, "\n") .. "\n"
 end
@@ -1353,8 +1403,9 @@ for _, n in ipairs(names) do
   local src = CASES .. "/" .. n .. ".lua"
   local shifton = not want or want.shift ~= "off"
   local arb = shifton and write_shifted(src, n) or src
+  local luaarb = luaarb_for(arb, src, shifton, n)
   local pinned = want and want.split_id or nil
-  local obs = observe(n, src, arb, want and want.matrix or "full", check_only, pinned)
+  local obs = observe(n, src, arb, luaarb, want and want.matrix or "full", check_only, pinned)
   lanes_total = lanes_total + #obs.details
 
   local problems, notes = {}, {}
@@ -1411,6 +1462,7 @@ for _, n in ipairs(names) do
   -- clean of ICEs.
   if (want and #problems == 0) or (not want and #probe_ice == 0) then
     if arb ~= src then os.remove(arb) end
+    if luaarb ~= arb and luaarb ~= src then os.remove(luaarb) end
     os.execute("rm -rf " .. shq(SCRATCH .. "/" .. n .. "." .. PID))
   end
 end
