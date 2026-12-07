@@ -4,7 +4,7 @@ use super::Checker;
 use super::type_helpers::{type_name, types_compatible};
 use crate::ast::{BinOp, CtorKey, Expr, UnOp};
 use crate::diag::Diagnostic;
-use crate::shape::ty::Ty;
+use crate::shape::ty::{Ty, pinned_scalar};
 
 impl Checker {
     pub(super) fn check_expr(
@@ -126,6 +126,14 @@ impl Checker {
                 let (elem, _) = self.check_index_base(lat, obj)?;
                 let _key_ty = self.check_index_key(lat, key)?;
                 self.check_mint_bounds(obj, key)?;
+                // Card 13d: the read is proven absent — its value is the
+                // nil value on every path. It types Any (never widening
+                // the table's own site_elem — the walk already fixed
+                // that), and the lowerer mints load_any_nil instead of
+                // the table access.
+                if self.ctx.nil_reads.contains(&expr.id()) {
+                    return Ok(Ty::Any);
+                }
                 Ok(elem)
             }
             Expr::Identifier { name, .. } => {
@@ -206,6 +214,28 @@ impl Checker {
                         Ok(Ty::Bool)
                     }
                     BinOp::Equal | BinOp::NotEqual => {
+                        // Card 13d: a proven-absent read compares as the
+                        // nil value. A pinned scalar (Int/Flt/Bool/Str)
+                        // is never nil at runtime, so the fold is exact;
+                        // two proven-absent reads are both nil; Any
+                        // stays dynamic (alm_any_eq compares whole
+                        // cells), and Unknown/Tbl keep their existing
+                        // laws — no fold, no widening.
+                        let nil_l = self.ctx.nil_reads.contains(&left.id());
+                        let nil_r = self.ctx.nil_reads.contains(&right.id());
+                        let fold = if nil_l && nil_r {
+                            Some(matches!(op, BinOp::Equal))
+                        } else if nil_l {
+                            pinned_scalar(&lat.resolve(&r)).then_some(!matches!(op, BinOp::Equal))
+                        } else if nil_r {
+                            pinned_scalar(&lat.resolve(&l)).then_some(!matches!(op, BinOp::Equal))
+                        } else {
+                            None
+                        };
+                        if let Some(v) = fold {
+                            self.eq_folds.insert(expr.id(), v);
+                            return Ok(Ty::Bool);
+                        }
                         self.pin_scalar_pair(lat, &l, &r)?;
                         let l = lat.resolve(&l);
                         let r = lat.resolve(&r);

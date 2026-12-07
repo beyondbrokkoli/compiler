@@ -78,6 +78,7 @@ impl Checker {
             bare_sites: BTreeMap::new(),
             boundary_elem: None,
             site_names: BTreeMap::new(),
+            eq_folds: BTreeMap::new(),
             diagnostics: Vec::new(),
             stmt_position_call: false,
         }
@@ -371,6 +372,7 @@ impl Checker {
             instances,
             boundary_elem,
             site_names,
+            eq_folds,
             diagnostics,
             ctx,
             ..
@@ -391,6 +393,7 @@ impl Checker {
             instances,
             boundary_elem,
             site_names,
+            eq_folds,
             diagnostics,
         }
     }

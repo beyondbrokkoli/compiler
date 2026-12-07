@@ -101,6 +101,10 @@ pub(super) struct CheckCtx {
     pub adopt_lines: BTreeMap<String, usize>,
     pub sites: BTreeMap<NodeId, usize>,
     pub elems: Vec<Ty>,
+    // Card 13d: the proven-absent read nodes, evaluated at the
+    // fixpoint's end and threaded here so every type decision sees the
+    // absent read on the first try (the phase-order law)
+    pub nil_reads: BTreeSet<NodeId>,
     pub fn_def_sites: BTreeMap<NodeId, BTreeMap<String, Option<NodeId>>>,
     pub fn_captures: BTreeMap<NodeId, BTreeSet<String>>,
     pub fn_capture_depths: BTreeMap<NodeId, BTreeMap<String, usize>>,
@@ -123,6 +127,8 @@ pub(super) struct CheckFacts {
     pub instances: BTreeMap<InstanceId, InstanceInfo>,
     pub boundary_elem: Option<Ty>,
     pub site_names: BTreeMap<usize, String>,
+    // Card 13d: the eq folds the checker ruled (see ShapeFacts::eq_folds)
+    pub eq_folds: BTreeMap<NodeId, bool>,
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -174,6 +180,7 @@ pub(super) struct Checker {
     bare_sites: BTreeMap<(NodeId, InstanceId, String), usize>,
     boundary_elem: Option<Ty>,
     site_names: BTreeMap<usize, String>,
+    eq_folds: BTreeMap<NodeId, bool>,
     diagnostics: Vec<Diagnostic>,
     stmt_position_call: bool,
 }

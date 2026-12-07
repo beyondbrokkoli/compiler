@@ -188,6 +188,16 @@ impl Analyzer {
                 let Some(site) = site else {
                     return false;
                 };
+                // Card 13d: a row-element site stays walk-typed. The walk
+                // minted row ghosts and lineage for reads through it and
+                // the lifetime machinery resolves Ptr reprs for those
+                // bindings (release keeps, capture housing) — an absent
+                // proof would flip the repr under facts that expect a
+                // row. Reconciling the two is a later card; until then
+                // the row lane proves nothing.
+                if matches!(self.lattice.site_elem.get(site), Some(Ty::Tbl(_))) {
+                    return false;
+                }
                 if self.reads.nil_escaped.contains(&site) {
                     return false;
                 }

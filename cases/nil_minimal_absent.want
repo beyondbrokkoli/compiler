@@ -1,0 +1,15 @@
+# Card 13d: the Absent fact consumed behind --nil=minimal — the case
+# comment in the .lua carries the full law. The default lane keeps the
+# zero-render law (0 where the Luas print nil; Int == Int where the
+# folds answer false), so its divergence is the catalogued
+# zero-render-absent split. The toggle lanes (--nil=minimal, and
+# --nil=minimal with the base-1 shift proving t[3] absent on the same
+# slot) must agree with the Luas outright: a flag lane takes no pardon,
+# so any wrong byte there is a red split:? — the agreement is the gate.
+alm: accept
+exe: out /0/
+split: zero-render-absent
+pair: agree
+lua54: out /nil/
+luajit: out /nil/
+lanes: --nil=minimal, --nil=minimal --index-base=1

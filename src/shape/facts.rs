@@ -268,6 +268,19 @@ pub struct ShapeFacts {
     pub nil_escaped: BTreeSet<usize>,
     pub nil_read_candidates: BTreeMap<NodeId, BTreeSet<(usize, NilKey)>>,
     pub nil_reads: BTreeSet<NodeId>,
+    // Card 13d: the eq folds the checker ruled — a BinOp node keyed to
+    // the constant its comparison folds onto (true/false), because one
+    // operand is a proven-absent read and the other is a pinned scalar
+    // (or another proven-absent read). The lowerer lowers both operands
+    // (side effects ride source order) and then emits the constant
+    // instead of a comparison. KEYING NOTE, riding the nil_reads
+    // invariant above: eq_folds is keyed by NodeId alone for 13d, sound
+    // for the same reason — a fold needs an operand in nil_reads, and
+    // callee-body reads never prove absence (call-arg escape), so a
+    // fold node is always checked exactly once. Any rekeying of
+    // nil_reads to (InstanceId, NodeId) must rekey this map at the same
+    // time.
+    pub eq_folds: BTreeMap<NodeId, bool>,
     pub ctor_lines: Vec<usize>,
     pub adopt_lines: BTreeMap<String, usize>,
     pub diagnostics: Vec<Diagnostic>,

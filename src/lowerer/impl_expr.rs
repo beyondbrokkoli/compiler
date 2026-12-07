@@ -423,6 +423,17 @@ impl<'a> IrLowerer<'a> {
                 })
             }
             Expr::Index { obj, key, .. } => {
+                // Card 13d: a proven-absent read mints the nil value
+                // without touching the table — the cell holds no value on
+                // any path, so no access face rides it (the table's own
+                // repr is untouched; Reg<Any> carries Ty::Any).
+                if self.shape.nil_reads.contains(&expr.id()) {
+                    self.emit(bridges::load_any_nil(Reg::new(reg)));
+                    return Ok(TypedReg {
+                        reg: AnyReg::Any(Reg::new(reg)),
+                        ty: Ty::Any,
+                    });
+                }
                 let t_any = self.lower_expr(obj, None)?.reg;
                 let key = self.lower_index_key(key)?;
                 let target_ty = self.elem_face_of(obj)?;
@@ -542,6 +553,19 @@ impl<'a> IrLowerer<'a> {
                     reg: r_any,
                     ty: r_ty,
                 } = self.lower_expr(right, None)?;
+                // Card 13d: the checker folded this comparison onto a
+                // constant — one operand is a proven-absent read and the
+                // other is a pinned scalar (or both are). Both operands
+                // are already lowered, so a side-effecting operand keeps
+                // its effects in source order; the constant then
+                // discards both regs.
+                if let Some(&v) = self.shape.eq_folds.get(&expr.id()) {
+                    self.emit(bridges::load_bool(Reg::new(reg), v));
+                    return Ok(TypedReg {
+                        reg: AnyReg::Bool(Reg::new(reg)),
+                        ty: Ty::Bool,
+                    });
+                }
                 match op {
                     BinOp::Concat => {
                         if let (Expr::String { value: lv, .. }, Expr::String { value: rv, .. }) =

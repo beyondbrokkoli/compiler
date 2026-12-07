@@ -1,0 +1,14 @@
+# Card 13d, ruled (B): a proven-nil read flows exactly as Any does
+# today — reassignment into a scalar-typed local refuses at
+# unify(Integer, Any) on the toggle lane (no nil carve-out; the
+# scalar-to-Any phi widening a boxing join would need is split-presence
+# work). The fresh-decl form is the zero-tax read and prints nil in the
+# main absent case. The default lane stores the Integer 0 and renders 0
+# where the Luas render nil.
+alm: accept
+exe: out /0/
+split: zero-render-absent
+pair: agree
+lua54: out /nil/
+luajit: out /nil/
+lanes: --nil=minimal
