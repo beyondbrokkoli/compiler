@@ -1,4 +1,4 @@
-use crate::surface::{DivMode, Flag, LenMode};
+use crate::surface::{DivMode, Flag, LenMode, NilMode};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Preset {
@@ -36,6 +36,7 @@ impl Preset {
                 Flag::LenMode(LenMode::Reserve),
                 Flag::FloorDiv(false),
                 Flag::DivMode(DivMode::Const),
+                Flag::NilMode(NilMode::Zero),
             ],
             Preset::Lua54 => &[
                 Flag::IndexBase(1),
@@ -43,6 +44,7 @@ impl Preset {
                 Flag::LenMode(LenMode::Run),
                 Flag::FloorDiv(false),
                 Flag::DivMode(DivMode::Runtime),
+                Flag::NilMode(NilMode::Zero),
             ],
             Preset::Luajit => &[
                 Flag::IndexBase(1),
@@ -50,6 +52,7 @@ impl Preset {
                 Flag::LenMode(LenMode::Run),
                 Flag::FloorDiv(true),
                 Flag::DivMode(DivMode::Runtime),
+                Flag::NilMode(NilMode::Zero),
             ],
         }
     }
@@ -62,6 +65,7 @@ pub fn family(flag: &Flag) -> usize {
         Flag::LenMode(_) => 2,
         Flag::FloorDiv(_) => 3,
         Flag::DivMode(_) => 4,
+        Flag::NilMode(_) => 5,
     }
 }
 
@@ -76,14 +80,16 @@ pub fn word(flag: &Flag) -> String {
         Flag::FloorDiv(false) => "--floor-div=allow".to_string(),
         Flag::DivMode(DivMode::Const) => "--div=const".to_string(),
         Flag::DivMode(DivMode::Runtime) => "--div=runtime".to_string(),
+        Flag::NilMode(NilMode::Zero) => "--nil=zero".to_string(),
+        Flag::NilMode(NilMode::Minimal) => "--nil=minimal".to_string(),
     }
 }
 
 #[derive(Default)]
 pub struct PresetState {
-    compat: [Option<Flag>; 5],
-    compat_name: [Option<&'static str>; 5],
-    explicit: [Option<Flag>; 5],
+    compat: [Option<Flag>; 6],
+    compat_name: [Option<&'static str>; 6],
+    explicit: [Option<Flag>; 6],
 }
 
 impl PresetState {

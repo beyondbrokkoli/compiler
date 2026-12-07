@@ -5,6 +5,7 @@ pub struct Surface {
     pub(crate) len_mode: LenMode,
     pub(crate) floor_div_refused: bool,
     pub(crate) div_mode: DivMode,
+    pub(crate) nil_mode: NilMode,
 }
 
 impl Surface {
@@ -27,6 +28,10 @@ impl Surface {
     pub fn div_mode(&self) -> DivMode {
         self.div_mode
     }
+
+    pub fn nil_mode(&self) -> NilMode {
+        self.nil_mode
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -43,6 +48,13 @@ pub enum DivMode {
     Runtime,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum NilMode {
+    #[default]
+    Zero,
+    Minimal,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Flag {
     IndexBase(i64),
@@ -50,6 +62,7 @@ pub enum Flag {
     LenMode(LenMode),
     FloorDiv(bool),
     DivMode(DivMode),
+    NilMode(NilMode),
 }
 
 impl Flag {
@@ -100,6 +113,16 @@ impl Flag {
                      (compile-time constant divisors vs runtime zero guards)"
                 )),
             }
+        } else if let Some(raw) = word.strip_prefix("--nil=") {
+            match raw {
+                "zero" => Ok(Flag::NilMode(NilMode::Zero)),
+                "minimal" => Ok(Flag::NilMode(NilMode::Minimal)),
+                _ => Err(format!(
+                    "alm compiler error: --nil must be 'zero' or 'minimal', got '{raw}' \
+                     (zero renders absent reads as 0 — the standing law; minimal carries \
+                     nil for reads the compiler proves absent)"
+                )),
+            }
         } else {
             Err(format!(
                 "alm compiler error: Unknown flag '{word}'. Flags must come before the source file."
@@ -114,6 +137,7 @@ impl Flag {
             Flag::LenMode(mode) => surface.len_mode = mode,
             Flag::FloorDiv(refuse) => surface.floor_div_refused = refuse,
             Flag::DivMode(mode) => surface.div_mode = mode,
+            Flag::NilMode(mode) => surface.nil_mode = mode,
         }
     }
 }
