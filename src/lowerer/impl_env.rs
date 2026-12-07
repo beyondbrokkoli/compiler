@@ -10,6 +10,12 @@ impl<'a> IrLowerer<'a> {
             .get(&ptr)
             .cloned()
             .unwrap_or_default();
+        let gens: BTreeMap<String, u64> = self
+            .shape
+            .env_face_gens
+            .get(&ptr)
+            .cloned()
+            .unwrap_or_default();
         let stmt = self
             .cur_stmt
             .ok_or_else(|| LowerError(Diagnostic::lower("an env mint outside a statement")))?;
@@ -23,7 +29,7 @@ impl<'a> IrLowerer<'a> {
             let memo = &self.env_memos[idx];
             let reg = memo.reg;
             let stored = memo.stored.clone();
-            self.store_env_cells(reg, faces, &depths, stored, Some(idx))?;
+            self.store_env_cells(reg, faces, &depths, &gens, stored, Some(idx))?;
             return Ok(reg);
         }
         let env_id = self.next_reg();
@@ -39,7 +45,7 @@ impl<'a> IrLowerer<'a> {
         for name in faces.keys() {
             stored.insert(name.clone());
         }
-        self.store_env_cells(env, faces, &depths, BTreeSet::new(), None)?;
+        self.store_env_cells(env, faces, &depths, &gens, BTreeSet::new(), None)?;
         self.env_memos.push(EnvMemo {
             stmt,
             reg: env,
@@ -54,6 +60,7 @@ impl<'a> IrLowerer<'a> {
         env: Reg<Ptr>,
         faces: BTreeMap<String, Ty>,
         depths: &BTreeMap<String, usize>,
+        gens: &BTreeMap<String, u64>,
         already: BTreeSet<String>,
         memo: Option<usize>,
     ) -> Result<(), LowerError> {
@@ -70,7 +77,8 @@ impl<'a> IrLowerer<'a> {
                      structural desync, not a program error"
                 ),
             };
-            let local = self.read_var_at(&name, depth);
+            let binding_gen = gens.get(&name).copied().unwrap_or(0);
+            let local = self.read_var_at(&name, depth, binding_gen);
             let key = self.next_reg();
             self.emit(bridges::str_key_const(
                 Reg::new(key),

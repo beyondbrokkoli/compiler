@@ -64,6 +64,14 @@ struct Binding {
     fn_ptr: Option<NodeId>,
     prov: Option<Prov>,
     scalar_node: Option<usize>,
+    // the binding's generation within its scope slot: 0 for a first
+    // declaration, +1 on every same-scope redeclaration (a shadow).
+    // Captures pin the generation they saw at definition, so a later
+    // shadow cannot re-route an existing closure's capture onto the
+    // new binding — the walk records it (fn_capture_gens) and the
+    // lowerer resolves the capture against the archived slot (the
+    // shadowed generation stays reachable until the lowering ends).
+    binding_gen: u64,
 }
 
 impl Binding {
@@ -73,6 +81,7 @@ impl Binding {
             fn_ptr: None,
             prov: None,
             scalar_node: None,
+            binding_gen: 0,
         }
     }
 
@@ -82,6 +91,7 @@ impl Binding {
             fn_ptr,
             prov: None,
             scalar_node: None,
+            binding_gen: 0,
         }
     }
 }
@@ -392,6 +402,7 @@ struct Analyzer {
     fn_def_sites: BTreeMap<NodeId, BTreeMap<String, Option<NodeId>>>,
     fn_captures: BTreeMap<NodeId, BTreeSet<String>>,
     fn_capture_depths: BTreeMap<NodeId, BTreeMap<String, usize>>,
+    fn_capture_gens: BTreeMap<NodeId, BTreeMap<String, u64>>,
     fn_body_depths: BTreeMap<NodeId, usize>,
     loop_scope_entries: Vec<usize>,
 }
@@ -516,6 +527,7 @@ pub fn analyze(ctx: &AnalysisContext<'_>, walk_pins: bool, surface: &Surface) ->
         fn_def_sites: BTreeMap::new(),
         fn_captures: BTreeMap::new(),
         fn_capture_depths: BTreeMap::new(),
+        fn_capture_gens: BTreeMap::new(),
         fn_body_depths: BTreeMap::new(),
         loop_scope_entries: Vec::new(),
     };
@@ -532,6 +544,7 @@ pub fn analyze(ctx: &AnalysisContext<'_>, walk_pins: bool, surface: &Surface) ->
         a.fn_def_sites.clear();
         a.fn_captures.clear();
         a.fn_capture_depths.clear();
+        a.fn_capture_gens.clear();
         a.walk_stmts(None, ctx.ast);
         let end = a.walk.scopes.clone();
         let stable = end == prev_end && !a.walk.changed;
@@ -578,6 +591,7 @@ pub fn analyze(ctx: &AnalysisContext<'_>, walk_pins: bool, surface: &Surface) ->
         fn_def_sites: a.fn_def_sites.clone(),
         fn_captures: a.fn_captures.clone(),
         fn_capture_depths: a.fn_capture_depths.clone(),
+        fn_capture_gens: a.fn_capture_gens.clone(),
     });
     let mut checker_ran = elems_diags.is_empty();
     let mut last_post: Option<Vec<Scope>> = None;
@@ -889,7 +903,9 @@ impl Recorded {
             fn_defs: self.chk.fn_defs,
             env_faces: self.chk.env_faces,
             env_face_depths: self.chk.env_face_depths,
+            env_face_gens: self.chk.env_face_gens,
             fn_capture_depths: self.chk.fn_capture_depths,
+            fn_capture_gens: self.chk.fn_capture_gens,
             closure_fields: self.chk.closure_fields,
             call_fns: self.chk.call_fns,
             ffi_verbs: self.chk.ffi_verbs,

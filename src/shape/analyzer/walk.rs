@@ -161,11 +161,24 @@ impl Analyzer {
                     } else {
                         None
                     };
+                    // a same-scope shadow bumps the slot's generation: the
+                    // displaced binding keeps its identity (captures that
+                    // pinned it still resolve to it through the lowerer's
+                    // archive), the new binding takes binding_gen + 1
+                    let binding_gen = self
+                        .walk
+                        .scopes
+                        .last()
+                        .and_then(|s| s.get(name))
+                        .map(|b| b.binding_gen + 1)
+                        .unwrap_or(0);
+                    let mut bind = Binding::with_fn(decl_pending_shape(), ptr);
+                    bind.binding_gen = binding_gen;
                     self.walk
                         .scopes
                         .last_mut()
                         .unwrap()
-                        .insert(name.clone(), Binding::with_fn(decl_pending_shape(), ptr));
+                        .insert(name.clone(), bind);
                     omni::fn_face_write(
                         name,
                         self.walk.scopes.len() - 1,
@@ -175,11 +188,20 @@ impl Analyzer {
                     );
                 }
                 for name in &names[exprs.len()..] {
+                    let binding_gen = self
+                        .walk
+                        .scopes
+                        .last()
+                        .and_then(|s| s.get(name))
+                        .map(|b| b.binding_gen + 1)
+                        .unwrap_or(0);
+                    let mut bind = Binding::with_fn(decl_pending_shape(), None);
+                    bind.binding_gen = binding_gen;
                     self.walk
                         .scopes
                         .last_mut()
                         .unwrap()
-                        .insert(name.clone(), Binding::with_fn(decl_pending_shape(), None));
+                        .insert(name.clone(), bind);
                 }
                 let note_move = |an: &mut Self,
                                  src: &str,

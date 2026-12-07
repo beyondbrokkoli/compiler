@@ -157,9 +157,24 @@ impl Checker {
                 if def.params.contains(n) {
                     continue;
                 }
-                let ty = match self.var_type_at_depth(lat, n, d) {
-                    Ok(ty) => ty,
-                    Err(_) => continue,
+                // the capture's type is the one its binding had at the
+                // closure's creation — capture_tys is stamped there by
+                // bind_function (creation for `local f = function() …`
+                // bindings), env_faces by create_closure (closures in
+                // expression position) — and never re-derived through
+                // the scope stack, which a Lua-legal same-scope shadow
+                // would hijack.
+                let ty = match self
+                    .capture_tys
+                    .get(&fn_ptr)
+                    .and_then(|m| m.get(n))
+                    .or_else(|| self.env_faces.get(&fn_ptr).and_then(|f| f.get(n)))
+                {
+                    Some(ty) => ty.clone(),
+                    None => match self.var_type_at_depth(lat, n, d) {
+                        Ok(ty) => ty,
+                        Err(_) => continue,
+                    },
                 };
                 let frame = self.frames.last_mut().expect(
                     "begin_scope just pushed the expansion's frame — \

@@ -153,6 +153,7 @@ impl Analyzer {
         self.fn_scope_keys.insert(fn_ptr, key);
         let mut chain: BTreeMap<String, Option<NodeId>> = BTreeMap::new();
         let mut chain_depth: BTreeMap<String, usize> = BTreeMap::new();
+        let mut chain_gen: BTreeMap<String, u64> = BTreeMap::new();
         for (depth, scope) in self.walk.scopes.iter().enumerate() {
             for (n, b) in scope {
                 if depth == 0 && b.fn_ptr.is_some() {
@@ -160,6 +161,7 @@ impl Analyzer {
                 }
                 chain.insert(n.clone(), b.fn_ptr);
                 chain_depth.insert(n.clone(), depth);
+                chain_gen.insert(n.clone(), b.binding_gen);
             }
         }
         self.fn_def_sites.insert(fn_ptr, chain.clone());
@@ -200,8 +202,22 @@ impl Analyzer {
                 )
             })
             .collect();
+        let capture_gens: BTreeMap<String, u64> = captures
+            .iter()
+            .map(|n| {
+                (
+                    n.clone(),
+                    *chain_gen.get(n).expect(
+                        "a capture has no recorded walk-scope generation — \
+                         captures filter the chain itself, so every \
+                         capture's name carries a generation",
+                    ),
+                )
+            })
+            .collect();
         self.fn_captures.insert(fn_ptr, captures);
         self.fn_capture_depths.insert(fn_ptr, capture_depths);
+        self.fn_capture_gens.insert(fn_ptr, capture_gens);
         self.fn_body_depths.insert(fn_ptr, self.walk.scopes.len());
         self.lattice.unknowns.ensure_fn_ret(fn_ptr);
         collect_body_sites(body, &self.lattice.sites, &mut self.fn_body_sites);

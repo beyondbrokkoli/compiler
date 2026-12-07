@@ -104,6 +104,7 @@ pub(super) struct CheckCtx {
     pub fn_def_sites: BTreeMap<NodeId, BTreeMap<String, Option<NodeId>>>,
     pub fn_captures: BTreeMap<NodeId, BTreeSet<String>>,
     pub fn_capture_depths: BTreeMap<NodeId, BTreeMap<String, usize>>,
+    pub fn_capture_gens: BTreeMap<NodeId, BTreeMap<String, u64>>,
 }
 
 pub(super) struct CheckFacts {
@@ -112,7 +113,9 @@ pub(super) struct CheckFacts {
     pub call_fns: BTreeMap<NodeId, BTreeSet<NodeId>>,
     pub env_faces: BTreeMap<NodeId, BTreeMap<String, Ty>>,
     pub env_face_depths: BTreeMap<NodeId, BTreeMap<String, usize>>,
+    pub env_face_gens: BTreeMap<NodeId, BTreeMap<String, u64>>,
     pub fn_capture_depths: BTreeMap<NodeId, BTreeMap<String, usize>>,
+    pub fn_capture_gens: BTreeMap<NodeId, BTreeMap<String, u64>>,
     pub closure_fields: BTreeMap<(usize, String), NodeId>,
     pub ffi_verbs: BTreeMap<NodeId, FfiVerb>,
     pub builtin_verbs: BTreeMap<NodeId, BuiltinVerb>,
@@ -146,6 +149,15 @@ pub(super) struct Checker {
     call_fns: BTreeMap<NodeId, BTreeSet<NodeId>>,
     env_faces: BTreeMap<NodeId, BTreeMap<String, Ty>>,
     env_face_depths: BTreeMap<NodeId, BTreeMap<String, usize>>,
+    env_face_gens: BTreeMap<NodeId, BTreeMap<String, u64>>,
+    // the capture types a closure's binding had at its creation,
+    // stamped at bind_function — the one moment that is definition
+    // time for every creation shape (create_closure's faces cover
+    // closures in expression position; bind_function covers the
+    // `local f = function() … end` and `f = function() … end`
+    // bindings, whose bodies are checked only at call expansion).
+    // A same-scope shadow after creation cannot rewrite them.
+    capture_tys: BTreeMap<NodeId, BTreeMap<String, Ty>>,
     closure_fields: BTreeMap<(usize, String), NodeId>,
     expansion_envs: Vec<Option<BTreeMap<String, Ty>>>,
     env_overrides: Vec<BTreeMap<String, Ty>>,

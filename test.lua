@@ -59,7 +59,12 @@
 -- The matrix: every case runs on every surface — 32 toggle
 -- combinations (the five independent flags) plus the two compat
 -- presets = 34 lanes. A .want may trim: `matrix: minimal` = default +
--- single flips + presets; `matrix: off` = the default lane alone.
+-- single flips + presets; `matrix: off` = the default lane alone;
+-- `lanes:` replaces the matrix with explicit flag lanes (comma-separated
+-- flagsets, each `--flag=value` or a --compat=X preset whose implied set
+-- expands like a preset lane's) — the lane economy for new toggles: a
+-- case grades exactly the surfaces its law needs and no family doubles
+-- the matrix for anyone. matrix: and lanes: are mutually exclusive.
 --
 -- .want grammar (one directive per line, # comments, unknown = error):
 --   alm: accept | refuse /lua-pattern/
@@ -70,6 +75,7 @@
 --   split: <divergence id from the catalog>
 --   stable: refuse | agree      (matrix law: holds on every lane)
 --   matrix: full | minimal | off
+--   lanes: <flagset>[, <flagset>…]  (explicit lanes; excludes matrix:)
 --   shift: on | off             (default on; off = every lane verbatim)
 --   oracle: lua-fails           (declared when both Luas fail the source)
 -- alm/exe/split are judged on the default lane; stable on all lanes.
@@ -250,6 +256,13 @@ local function bit(i, k) return math.floor(i / 2 ^ (k - 1)) % 2 end
 -- The default lane is always combos[1]; the compat presets ride last
 -- (an explicit toggle conflict-errors against a preset, so a preset is
 -- its own lane, never mixed into the 32).
+local PRESET_IMPLIED = {
+  ["--compat=lua5.4"] = { "--index-base=1", "--for-limit=inclusive", "--len=run",
+    "--floor-div=allow", "--div=runtime" },
+  ["--compat=luajit"] = { "--index-base=1", "--for-limit=inclusive", "--len=run",
+    "--floor-div=refuse", "--div=runtime" },
+}
+
 local function combos(mode)
   local out = { { label = "default", flags = {} } }
   if mode == "off" then return out end
@@ -273,16 +286,12 @@ local function combos(mode)
       out[#out + 1] = { label = table.concat(names, "+"), flags = flags }
     end
   end
-  out[#out + 1] = {
-    label = "compat:lua5.4", flags = { "--compat=lua5.4" },
-    implied = { "--index-base=1", "--for-limit=inclusive", "--len=run",
-      "--floor-div=allow", "--div=runtime" },
-  }
-  out[#out + 1] = {
-    label = "compat:luajit", flags = { "--compat=luajit" },
-    implied = { "--index-base=1", "--for-limit=inclusive", "--len=run",
-      "--floor-div=refuse", "--div=runtime" },
-  }
+  for _, p in ipairs({ "lua5.4", "luajit" }) do
+    out[#out + 1] = {
+      label = "compat:" .. p, flags = { "--compat=" .. p },
+      implied = PRESET_IMPLIED["--compat=" .. p],
+    }
+  end
   return out
 end
 
@@ -294,6 +303,40 @@ local function lane_surface(combo)
   for _, f in ipairs(combo.flags) do set[f] = true end
   for _, f in ipairs(combo.implied or {}) do set[f] = true end
   return set
+end
+
+-- a lanes: spec: comma-separated flagsets, each one lane — space-separated
+-- --flag=value tokens, or a --compat=X preset whose implied set expands
+-- like a preset lane's. The default lane always rides first; the
+-- compiler refuses an unknown flag loudly on every lane that passes it.
+-- This is the lane economy for new toggles: a case grades exactly the
+-- surfaces its law needs, and no family doubles the matrix for anyone.
+local function lanes_combos(name, ln, spec)
+  local out = { { label = "default", flags = {} } }
+  for raw in (spec .. ","):gmatch("([^,]+),") do
+    local entry = raw:gsub("^%s+", ""):gsub("%s+$", "")
+    if entry == "" then
+      die(name .. ".want line " .. ln .. ": empty lanes entry")
+    end
+    local flags, names, implied = {}, {}, nil
+    for tok in entry:gmatch("%S+") do
+      if PRESET_IMPLIED[tok] then
+        implied = PRESET_IMPLIED[tok]
+        names[#names + 1] = tok:gsub("^%-%-compat=", "compat:")
+        flags[#flags + 1] = tok
+      else
+        local fname, fval = tok:match("^%-%-([%w%-]+)=(.+)$")
+        if not fname then
+          die(name .. ".want line " .. ln .. ": bad lanes token '" .. tok
+            .. "' — expected --flag=value")
+        end
+        names[#names + 1] = fname .. "=" .. fval
+        flags[#flags + 1] = tok
+      end
+    end
+    out[#out + 1] = { label = table.concat(names, "+"), flags = flags, implied = implied }
+  end
+  return out
 end
 
 local function alm_cmd(flags)
@@ -798,8 +841,16 @@ local function load_want(name)
       if seen[key] then die(name .. ".want line " .. ln .. ": duplicate " .. key .. " directive") end
       seen[key] = true
       if key == "matrix" then
+        if seen.lanes then
+          die(name .. ".want line " .. ln .. ": matrix: and lanes: are mutually exclusive")
+        end
         if rest ~= "full" and rest ~= "minimal" and rest ~= "off" then bad() end
         w.matrix = rest
+      elseif key == "lanes" then
+        if seen.matrix then
+          die(name .. ".want line " .. ln .. ": matrix: and lanes: are mutually exclusive")
+        end
+        w.lanes = lanes_combos(name, ln, rest)
       elseif key == "alm" then
         if rest == "accept" then w.alm = "accept"
         else
@@ -879,14 +930,16 @@ local function verdict_of(check, run, pair, surface, check_only, pinned, default
   return "split:?"
 end
 
-local function observe(name, src, arb, luaarb, matrix_mode, check_only, pinned)
+local function observe(name, src, arb, luaarb, lanes, check_only, pinned)
   ensure_scratch()
   -- the workdir is PID-scoped and wiped at the start of every observe;
   -- whether it survives the case is the caller's law (a red case keeps
   -- its artifacts for inspection, a clean one leaves no clutter)
   local workdir = SCRATCH .. "/" .. name .. "." .. PID
   os.execute("rm -rf " .. shq(workdir))
-  local lanes = combos(matrix_mode)
+  -- `lanes` arrives prebuilt: combos(matrix) for the auto matrix, or the
+  -- case's own lanes: list — observe never re-derives it
+
   -- the Luas always arbitrate the Lua-side copy (luaarb: the base-1
   -- materialization, plus the counter shim when the source names a
   -- dialect counter); every --index-base=1 alm lane runs the bare
@@ -1142,7 +1195,7 @@ local function freeze_text(src, want, no_shift)
   local shifton = (not want or want.shift ~= "off") and not no_shift
   local arb = shifton and write_shifted(src, "__freeze") or src
   local luaarb = luaarb_for(arb, src, shifton, "__freeze")
-  local obs = observe("__freeze", src, arb, luaarb, "off", false, nil)
+  local obs = observe("__freeze", src, arb, luaarb, combos("off"), false, nil)
   local d = obs.details[1]
   local w = {}
   -- record the mode observed: a re-freeze of a dialect case must not
@@ -1281,7 +1334,10 @@ end
 if list_only then
   for _, n in ipairs(names) do
     local w = load_want(n)
-    print(string.format("%-28s %s", n, w and ("want · matrix " .. w.matrix) or "probe (no .want)"))
+    print(string.format("%-28s %s", n, w
+      and (w.lanes and ("want · lanes " .. (#w.lanes - 1) .. " listed +default")
+        or ("want · matrix " .. w.matrix))
+      or "probe (no .want)"))
   end
   os.exit(0)
 end
@@ -1405,7 +1461,8 @@ for _, n in ipairs(names) do
   local arb = shifton and write_shifted(src, n) or src
   local luaarb = luaarb_for(arb, src, shifton, n)
   local pinned = want and want.split_id or nil
-  local obs = observe(n, src, arb, luaarb, want and want.matrix or "full", check_only, pinned)
+  local lanedef = want and (want.lanes or combos(want.matrix)) or combos("full")
+  local obs = observe(n, src, arb, luaarb, lanedef, check_only, pinned)
   lanes_total = lanes_total + #obs.details
 
   local problems, notes = {}, {}

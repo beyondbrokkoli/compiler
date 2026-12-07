@@ -1,1 +1,5 @@
-alm: refuse /variable 'a' already declared in this scope/
+alm: accept
+exe: agree
+pair: agree
+lua54: out /102/
+luajit: out /102/

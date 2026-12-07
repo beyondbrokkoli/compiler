@@ -15,6 +15,7 @@ impl<'a> IrLowerer<'a> {
                     self.shape.boundary_elem.clone().unwrap_or(Ty::Unknown(0)),
                 )),
                 layout: LayoutVerdict::default(),
+                binding_gen: 0,
             },
         );
         self.return_ctxs.push(ReturnCtx {

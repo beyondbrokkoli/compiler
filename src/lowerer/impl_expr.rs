@@ -191,11 +191,17 @@ impl<'a> IrLowerer<'a> {
                     if let Some(env) = call_env {
                         an.enter_env_ctx(env, fn_ptr)?;
                     } else if let Some(depths) = an.shape.fn_capture_depths.get(&fn_ptr) {
+                        let gens = an.shape.fn_capture_gens.get(&fn_ptr);
                         let views: Vec<(String, Local)> = depths
                             .iter()
                             .filter(|(n, _)| !def.params.contains(n))
                             .filter_map(|(n, d)| {
-                                let owner = an.scopes.get(*d)?.get(n).cloned()?;
+                                // the capture reads the binding its closure
+                                // pinned at creation (name, depth, binding_gen) —
+                                // through the shadow archive when a
+                                // Lua-legal redeclaration displaced it
+                                let binding_gen = gens.and_then(|g| g.get(n)).copied().unwrap_or(0);
+                                let owner = an.capture_owner(n, *d, binding_gen)?;
                                 let view = if let Some(cell) = owner.cell {
                                     Local {
                                         reg: owner.reg,
@@ -203,6 +209,7 @@ impl<'a> IrLowerer<'a> {
                                         capture: None,
                                         ty: owner.ty,
                                         layout: owner.layout,
+                                        binding_gen: owner.binding_gen,
                                     }
                                 } else {
                                     Local {
@@ -211,6 +218,7 @@ impl<'a> IrLowerer<'a> {
                                         capture: Some(*d),
                                         ty: owner.ty,
                                         layout: owner.layout,
+                                        binding_gen: owner.binding_gen,
                                     }
                                 };
                                 Some((n.clone(), view))

@@ -60,6 +60,10 @@ struct Local {
     capture: Option<usize>,
     ty: Ty,
     layout: LayoutVerdict,
+    // mirrors the walk's Binding.binding_gen: bumped on every same-scope
+    // redeclaration of the name in this scope; captures resolve by
+    // (name, depth, binding_gen)
+    binding_gen: u64,
 }
 
 struct BreakCtx {
@@ -108,6 +112,11 @@ pub struct IrLowerer<'a> {
     fn_frames: Vec<(usize, usize)>,
     captured: BTreeSet<(usize, String)>,
     scope_cells: Vec<BTreeSet<RegId>>,
+    // same-scope shadows archive the displaced Local under its
+    // generation: a capture pinned at a closure's creation still reads
+    // the binding it saw, even after a Lua-legal redeclaration
+    // replaced the slot's live entry
+    shadowed: BTreeMap<(usize, String, u64), Local>,
     cur_stmt: Option<NodeId>,
 }
 

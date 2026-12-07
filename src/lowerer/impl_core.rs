@@ -34,6 +34,7 @@ impl<'a> IrLowerer<'a> {
                 .flat_map(|m| m.iter().map(|(n, &d)| (d, n.clone())))
                 .collect(),
             scope_cells: vec![BTreeSet::new()],
+            shadowed: BTreeMap::new(),
             cur_stmt: None,
         }
     }
@@ -486,6 +487,23 @@ impl<'a> IrLowerer<'a> {
         layout: LayoutVerdict,
     ) -> Result<(), LowerError> {
         let reg = string_repr(&ty, reg);
+        // a same-scope shadow archives the displaced Local under its
+        // generation and takes binding_gen + 1: a capture pinned at an earlier
+        // creation resolves through the archive, so a closure defined
+        // before the shadow keeps reading its own binding — Lua's
+        // upvalue law. (The displaced value's release was planned by
+        // the walk: rebind_releases/rebind_frees fired above in the
+        // decl arm; a boxed binding survives by the cell skip.)
+        let depth = self.scopes.len() - 1;
+        let binding_gen = match self.scopes.last().unwrap().get(&name) {
+            Some(old) => {
+                let binding_gen = old.binding_gen + 1;
+                self.shadowed
+                    .insert((depth, name.clone(), old.binding_gen), old.clone());
+                binding_gen
+            }
+            None => 0,
+        };
         let boxed = matches!(
             ty,
             Ty::Int | Ty::Flt | Ty::Bool | Ty::Str | Ty::Any | Ty::Closure(_) | Ty::Tbl(_)
@@ -522,6 +540,7 @@ impl<'a> IrLowerer<'a> {
                 capture: None,
                 ty,
                 layout,
+                binding_gen,
             },
         );
         Ok(())
@@ -543,6 +562,7 @@ impl<'a> IrLowerer<'a> {
                 capture: None,
                 ty,
                 layout,
+                binding_gen: 0,
             },
         );
     }
@@ -617,12 +637,14 @@ impl<'a> IrLowerer<'a> {
         let cell = local.cell;
         let ty = local.ty;
         let layout = local.layout;
+        let binding_gen = local.binding_gen;
         let mut local = Local {
             reg,
             cell: None,
             capture: None,
             ty,
             layout,
+            binding_gen,
         };
         if let Some(cell) = cell {
             local.cell = Some(cell);
@@ -658,31 +680,41 @@ impl<'a> IrLowerer<'a> {
             capture: None,
             ty: local.ty.clone(),
             layout: local.layout,
+            binding_gen: local.binding_gen,
         }
     }
 
-    pub(super) fn read_var_at(&self, name: &str, depth: usize) -> Local {
-        let scope = self.scopes.get(depth).unwrap_or_else(|| {
-            panic!(
-                "capture '{name}' resolves to walk-scope {depth}, but \
-                 this scope stack holds only {} — the checker recorded \
-                 the capture on its walk stack and the lowerer's stack \
-                 drifted beneath it: a structural desync, not a \
-                 program error",
-                self.scopes.len()
-            );
-        });
-        scope
-            .get(name)
+    /// the binding a capture pinned at its closure's creation: the live
+    /// slot when its generation still matches, otherwise the shadow
+    /// archive (a same-scope redeclaration displaced it)
+    pub(super) fn capture_owner(
+        &self,
+        name: &str,
+        depth: usize,
+        binding_gen: u64,
+    ) -> Option<Local> {
+        let scope = self.scopes.get(depth)?;
+        if let Some(local) = scope.get(name)
+            && local.binding_gen == binding_gen
+        {
+            return Some(local.clone());
+        }
+        self.shadowed
+            .get(&(depth, name.to_string(), binding_gen))
+            .cloned()
+    }
+
+    pub(super) fn read_var_at(&self, name: &str, depth: usize, binding_gen: u64) -> Local {
+        self.capture_owner(name, depth, binding_gen)
             .unwrap_or_else(|| {
                 panic!(
-                    "capture '{name}' has no binding at its recorded \
-                 walk-scope {depth} — the checker's chain and this \
-                 scope stack disagree on where the name lives: a \
-                 structural desync, not a program error"
-                );
+                    "capture '{name}' generation {binding_gen} resolves to no binding at \
+                 walk-scope {depth} (this scope stack holds {}) — the walk's \
+                 chain and this scope stack disagree on the binding's \
+                 identity: a structural desync, not a program error",
+                    self.scopes.len()
+                )
             })
-            .clone()
     }
 
     pub(super) fn has_var(&self, name: &str) -> bool {

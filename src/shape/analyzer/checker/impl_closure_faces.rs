@@ -79,6 +79,14 @@ impl Checker {
                         .cloned()
                         .unwrap_or_default(),
                 );
+                self.env_face_gens.insert(
+                    ptr,
+                    self.ctx
+                        .fn_capture_gens
+                        .get(&ptr)
+                        .cloned()
+                        .unwrap_or_default(),
+                );
                 self.env_faces.insert(ptr, face);
             }
             Some(prev) => {

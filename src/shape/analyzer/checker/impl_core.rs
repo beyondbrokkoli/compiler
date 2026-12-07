@@ -41,6 +41,8 @@ impl Checker {
             call_fns: BTreeMap::new(),
             env_faces: BTreeMap::new(),
             env_face_depths: BTreeMap::new(),
+            env_face_gens: BTreeMap::new(),
+            capture_tys: BTreeMap::new(),
             closure_fields: BTreeMap::new(),
             expansion_envs: Vec::new(),
             env_overrides: Vec::new(),
@@ -243,6 +245,33 @@ impl Checker {
             },
         );
         self.collect_nested_fn_defs(lat, body);
+        // stamp the capture types now — this statement is the
+        // closure's creation, and creation is when Lua pins an
+        // upvalue's binding. Without this, the call-time expansion
+        // re-derives the capture through the scope stack and a
+        // Lua-legal same-scope shadow hijacks the view.
+        let caps = self
+            .ctx
+            .fn_captures
+            .get(&expr.id())
+            .cloned()
+            .unwrap_or_default();
+        if !caps.is_empty() {
+            let depths = self
+                .ctx
+                .fn_capture_depths
+                .get(&expr.id())
+                .cloned()
+                .unwrap_or_default();
+            let mut tys = BTreeMap::new();
+            for cap in &caps {
+                let d = depths.get(cap).copied().unwrap_or(0);
+                if let Ok(ty) = self.var_type_at_depth(lat, cap, d) {
+                    tys.insert(cap.clone(), lat.resolve(&ty));
+                }
+            }
+            self.capture_tys.insert(expr.id(), tys);
+        }
         let home_exists = self.frames.iter().any(|f| f.fns.contains_key(name))
             || self.root_fns.contains_key(name);
         if rebind && home_exists && self.cond_depth == 0 {
@@ -334,6 +363,7 @@ impl Checker {
             call_fns,
             env_faces,
             env_face_depths,
+            env_face_gens,
             closure_fields,
             ffi_verbs,
             builtin_verbs,
@@ -351,7 +381,9 @@ impl Checker {
             call_fns,
             env_faces,
             env_face_depths,
+            env_face_gens,
             fn_capture_depths: ctx.fn_capture_depths,
+            fn_capture_gens: ctx.fn_capture_gens,
             closure_fields,
             ffi_verbs,
             builtin_verbs,

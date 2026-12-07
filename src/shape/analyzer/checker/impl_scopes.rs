@@ -55,27 +55,18 @@ impl Checker {
         ty: Ty,
     ) -> Result<(), Diagnostic> {
         if let Some(frame) = self.frames.last_mut() {
-            if frame.types.contains_key(&name) && !frame.captures.contains(&name) {
-                return Err(Diagnostic::scope(format!(
-                    "variable '{}' already declared in this scope",
-                    name
-                )));
-            }
+            // Lua law: a same-scope redeclaration shadows — the new
+            // binding replaces the old in this frame. Safe by
+            // construction: captures resolve through their recorded
+            // definition-site facts (env_faces, stamped at creation),
+            // and the walk plans the displaced binding's release
+            // (rebind_death), so the shadow can neither hijack an
+            // existing closure's capture nor leak its row.
             frame.captures.remove(&name);
             frame.types.insert(name, ty);
             return Ok(());
         }
-        let boundary_seed = name == "arg";
-        if !boundary_seed
-            && (self.snap.binds.contains_key(&name)
-                || self.top.contains_key(&name)
-                || self.cur_decls.contains(&name))
-        {
-            return Err(Diagnostic::scope(format!(
-                "variable '{}' already declared in this scope",
-                name
-            )));
-        }
+        // root: the chunk body is one block, and Lua shadows there too.
         self.cur_decls.insert(name.clone());
         let (view, _) = self.view_type(lat, &name, &self.decl_snap);
         if view != Some(ty.clone()) {
