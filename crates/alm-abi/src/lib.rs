@@ -154,6 +154,11 @@ pub fn any_payload(v: i128) -> u64 {
     v as u64
 }
 
+/// The nil cell — tag NONE, payload 0. The value a read proven absent
+/// carries under --nil=minimal; nothing mints it yet (Card 13b lands the
+/// encoding, 13d mints). Rewrites once under NaN64.
+pub const ALM_ANY_NIL: i128 = (ALM_ARG_NONE as i64 as i128) << 64;
+
 pub enum AnyWord {
     Int(i64),
     Float(f64),

@@ -188,6 +188,9 @@ fn write_instr(
         Instr::LoadAnyZero { target } => {
             let _ = writeln!(out, "  %v{} = load-any-zero", target.id);
         }
+        Instr::LoadAnyNil { target } => {
+            let _ = writeln!(out, "  %v{} = load-any-nil", target.id);
+        }
         Instr::LoadString { target, val } => {
             out.push_str(&format!("  %v{} = load-string \"", target.id));
             escape_string(val, out);

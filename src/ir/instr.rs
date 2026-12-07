@@ -44,6 +44,9 @@ pub enum Instr {
     LoadAnyZero {
         target: Reg<Any>,
     },
+    LoadAnyNil {
+        target: Reg<Any>,
+    },
     LoadString {
         target: Reg<Str>,
         val: String,

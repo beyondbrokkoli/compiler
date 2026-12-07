@@ -102,6 +102,11 @@ pub fn generate_llvm_ir(program: &IrProgram) -> Result<String, Vec<Diagnostic>> 
                 Instr::LoadAnyZero { target } => {
                     code.push_str(&format!("  %v{} = add i128 0, 0\n", target.id))
                 }
+                Instr::LoadAnyNil { target } => code.push_str(&format!(
+                    "  %v{} = add i128 {}, 0\n",
+                    target.id,
+                    abi::ALM_ANY_NIL
+                )),
                 Instr::LoadString { target, val } => {
                     let slot = match str_pool.get(val.as_str()) {
                         Some(entry) => entry.1,

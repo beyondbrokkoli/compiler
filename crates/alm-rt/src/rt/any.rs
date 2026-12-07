@@ -16,6 +16,7 @@ pub extern "C" fn alm_any_print(v: i128) {
                 print!("{}", String::from_utf8_lossy(bytes));
             }
         }
+        ALM_ARG_NONE => print!("nil"),
         _ => print!("{}", any_payload(v) as i64),
     }
 }
@@ -34,6 +35,9 @@ pub extern "C" fn alm_any_len(v: i128) -> i64 {
                 return 0;
             }
             unsafe { alm_str_len(p) }
+        }
+        ALM_ARG_NONE => {
+            alm_fatal!("alm runtime error: attempt to get length of a nil value")
         }
         k => alm_fatal!(
             "alm runtime error: alm_any_len: '#' demands a string cell, got kind {} ({})",

@@ -32,6 +32,10 @@ pub fn load_any_zero(target: Reg<Any>) -> Instruction {
     Instruction(Instr::LoadAnyZero { target })
 }
 
+pub fn load_any_nil(target: Reg<Any>) -> Instruction {
+    Instruction(Instr::LoadAnyNil { target })
+}
+
 pub fn load_null(target: Reg<Ptr>) -> Instruction {
     Instruction(Instr::LoadNull { target })
 }
