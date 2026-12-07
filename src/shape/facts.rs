@@ -252,6 +252,15 @@ pub struct ShapeFacts {
     // int lane holds base-0 slots, the str lane key contents; the lanes
     // are disjoint. nil_reads is evaluated after convergence: every
     // candidate site of the read must still prove the key absent.
+    // KEYING INVARIANT (the Gemini pass, 12-07): nil_reads is keyed by
+    // NodeId alone, which is sound ONLY because call-arg escape kills
+    // every table passed into a function — a callee's reads therefore
+    // never carry a resolvable site and cannot prove absence. Any future
+    // optimization that relaxes call-arg escape (interprocedural
+    // may-write precision) must rekey nil_reads to (InstanceId, NodeId)
+    // at the same time — instance collision is otherwise unsound
+    // (the same callee node reads Present under one argument and Absent
+    // under another).
     pub nil_written_int: BTreeMap<usize, BTreeSet<i64>>,
     pub nil_written_str: BTreeMap<usize, BTreeSet<String>>,
     pub nil_dyn_int: BTreeSet<usize>,

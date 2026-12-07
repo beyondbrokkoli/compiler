@@ -253,11 +253,15 @@ impl Analyzer {
         let module = bind.ty == Ffi;
         if module || bind.ty == FfiLib {
             for a in args {
-                self.infer_expr(rec, a)?;
+                let (_, asites, _) = self.infer_expr(rec, a)?;
+                // the ffi/async surfaces take tables too — an unescaped
+                // table here would prove absence past an FFI boundary
+                self.note_nil_escape(asites.iter().copied());
             }
             if module && name == "new" {
                 for a in args {
-                    self.infer_expr(rec, a)?;
+                    let (_, asites, _) = self.infer_expr(rec, a)?;
+                    self.note_nil_escape(asites.iter().copied());
                 }
                 if let Some(&site) = self.lattice.sites.get(&call_id) {
                     let ty = match self.lattice.site_elem[site].clone() {
@@ -278,7 +282,10 @@ impl Analyzer {
         }
         if bind.ty == Async {
             for a in args {
-                self.infer_expr(rec, a)?;
+                let (_, asites, _) = self.infer_expr(rec, a)?;
+                // the ffi/async surfaces take tables too — an unescaped
+                // table here would prove absence past an FFI boundary
+                self.note_nil_escape(asites.iter().copied());
             }
             return Ok(if name == "status" {
                 (Str, BTreeSet::new(), BTreeMap::new())
@@ -288,7 +295,10 @@ impl Analyzer {
         }
         if matches!(bind.ty, Tbl(_)) {
             for a in args {
-                self.infer_expr(rec, a)?;
+                let (_, asites, _) = self.infer_expr(rec, a)?;
+                // the ffi/async surfaces take tables too — an unescaped
+                // table here would prove absence past an FFI boundary
+                self.note_nil_escape(asites.iter().copied());
             }
             return Ok((Pending, BTreeSet::new(), BTreeMap::new()));
         }
@@ -620,6 +630,11 @@ impl Analyzer {
                     {
                         self.reads.boundary_fed.insert(id);
                     }
+                    // the entry's table now lives inside this row — every
+                    // absence proof on it dies (Card 13c). Unconditional:
+                    // an entry can carry sites while its type is still
+                    // Pending/Unknown, and a skipped escape is a missed kill.
+                    self.note_nil_escape(esites.iter().copied());
                     if matches!(t, Tbl(_)) {
                         self.reads.tbl_value_stores.insert(id);
                         for s in esites
@@ -629,9 +644,6 @@ impl Analyzer {
                         {
                             row_sites.push(s);
                         }
-                        // the entry's table now lives inside this row —
-                        // every absence proof on it dies (Card 13c)
-                        self.note_nil_escape(esites.iter().copied());
                         if let Some(&child_site) = self.lattice.sites.get(&e.id()) {
                             self.lattice
                                 .child_sites
@@ -872,10 +884,10 @@ impl Analyzer {
                 let name = name.as_str();
                 let Some(fn_ptr) = self.resolve_fn(name) else {
                     for a in args {
-                        let (at, asites, _) = self.infer_expr(rec, a)?;
-                        if matches!(at, Tbl(_)) {
-                            self.note_nil_escape(asites.iter().copied());
-                        }
+                        let (_, asites, _) = self.infer_expr(rec, a)?;
+                        // unconditional: scalar args carry no sites, and a
+                        // Pending-typed arg with sites is still an escape
+                        self.note_nil_escape(asites.iter().copied());
                         self.check_uses(rec, a)?;
                     }
                     return Ok((Pending, BTreeSet::new(), BTreeMap::new()));
@@ -1020,10 +1032,9 @@ impl Analyzer {
                             ret_pinned = true;
                         }
                     }
-                    let (at, sites, arg_lineage) = self.infer_expr(rec, a)?;
-                    if matches!(at, Tbl(_)) {
-                        self.note_nil_escape(sites.iter().copied());
-                    }
+                    let (_, sites, arg_lineage) = self.infer_expr(rec, a)?;
+                    // unconditional, as in the fallback loop above
+                    self.note_nil_escape(sites.iter().copied());
                     if let Some(p) = params.get(i)
                         && let Some(stored) = &stored_params
                         && stored.contains(p)

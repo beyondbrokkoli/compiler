@@ -270,6 +270,7 @@ struct ReadSideState {
     nil_dyn_str: BTreeSet<usize>,
     nil_escaped: BTreeSet<usize>,
     nil_read_candidates: BTreeMap<NodeId, BTreeSet<(usize, facts::NilKey)>>,
+    nil_read_poisoned: BTreeSet<NodeId>,
 }
 
 struct LayoutFactsState {
@@ -502,6 +503,7 @@ pub fn analyze(ctx: &AnalysisContext<'_>, walk_pins: bool, surface: &Surface) ->
             nil_dyn_str: BTreeSet::new(),
             nil_escaped: BTreeSet::new(),
             nil_read_candidates: BTreeMap::new(),
+            nil_read_poisoned: BTreeSet::new(),
         },
         layout: LayoutFactsState {
             name_dense: BTreeMap::new(),

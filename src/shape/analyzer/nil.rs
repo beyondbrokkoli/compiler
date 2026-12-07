@@ -132,19 +132,26 @@ impl Analyzer {
     }
 
     /// A const-key read is a candidate: proven absent only if every site
-    /// it can read still proves the key absent after convergence.
+    /// it can read still proves the key absent after convergence. The
+    /// sites are stored RAW — root/boundary sentinels and ghosts resolve
+    /// at evaluation time (the Recorded impl below), never here: a
+    /// record-time filter_map would silently drop a root site from a
+    /// mixed set and prove absence past a boundary assignment, and an
+    /// unresolved ghost would be lost if its ghost_site entry lands on a
+    /// later fixpoint pass. An empty site set poisons the node — no
+    /// resolvable site proves nothing, and the union across passes must
+    /// remember that a visit saw nothing.
     pub(super) fn note_nil_read(&mut self, node: NodeId, sites: &BTreeSet<usize>, key: &GhostKey) {
         if !self.nil_gate() {
             return;
         }
+        if sites.is_empty() {
+            self.reads.nil_read_poisoned.insert(node);
+            return;
+        }
         let k = Self::nil_key(key);
-        let real: Vec<usize> = sites
-            .iter()
-            .copied()
-            .filter_map(|s| self.nil_real_site(s))
-            .collect();
         let entry = self.reads.nil_read_candidates.entry(node).or_default();
-        for s in real {
+        for s in sites.iter().copied() {
             entry.insert((s, k.clone()));
         }
     }
@@ -155,34 +162,50 @@ impl Recorded {
     /// when every (site, key) pair still proves absence — not escaped,
     /// no dynamic write in the key's lane, the key unwritten. The
     /// accumulators are empty on the default surface (every recorder is
-    /// gated), so the evaluation needs no gate of its own.
+    /// gated), so the evaluation needs no gate of its own. Sites resolve
+    /// HERE, against the converged lattice: a root/boundary sentinel or
+    /// a ghost without a site fails its pair, and one failing pair kills
+    /// the whole read.
     pub(super) fn evaluate_nil_reads(&self) -> BTreeSet<NodeId> {
         let mut out = BTreeSet::new();
         for (node, pairs) in &self.reads.nil_read_candidates {
+            if self.reads.nil_read_poisoned.contains(node) {
+                continue;
+            }
             // no resolvable sites proves nothing — an empty candidate set
             // must never read as "absent everywhere"
             if pairs.is_empty() {
                 continue;
             }
             let proven = pairs.iter().all(|(site, key)| {
-                if self.reads.nil_escaped.contains(site) {
+                let site = if is_root(site) {
+                    None
+                } else if is_ghost(site) {
+                    self.lattice.ghost_site.get(site).copied()
+                } else {
+                    Some(*site)
+                };
+                let Some(site) = site else {
+                    return false;
+                };
+                if self.reads.nil_escaped.contains(&site) {
                     return false;
                 }
                 match key {
                     NilKey::Int(slot) => {
-                        !self.reads.nil_dyn_int.contains(site)
+                        !self.reads.nil_dyn_int.contains(&site)
                             && !self
                                 .reads
                                 .nil_written_int
-                                .get(site)
+                                .get(&site)
                                 .is_some_and(|w| w.contains(slot))
                     }
                     NilKey::Str(name) => {
-                        !self.reads.nil_dyn_str.contains(site)
+                        !self.reads.nil_dyn_str.contains(&site)
                             && !self
                                 .reads
                                 .nil_written_str
-                                .get(site)
+                                .get(&site)
                                 .is_some_and(|w| w.contains(name))
                     }
                 }
