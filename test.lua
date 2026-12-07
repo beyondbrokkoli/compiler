@@ -21,8 +21,11 @@
 -- too: an aborting case cannot be green, and --freeze dies on it
 -- instead of pinning the crash. A refusal pattern may not be empty:
 -- it would match anything — and no pin's pattern may be malformed: a
--- pattern that cannot compile dies at its line at load, never as a
--- mid-gate error whose arrival depends on the subject it traverses.
+-- pattern that cannot compile dies at its line at load, validated
+-- statically (a byte-probe only caught the shapes its traversal
+-- reached — /foo[/ loaded clean, /f[/ raised). A compile that hangs
+-- (timeout) and an exe exiting nonzero with no fatal or leak marker
+-- (efail) are their own verdicts, red like the ice.
 -- And the tree is guarded against the binary
 -- it runs: a source of the resolved binary (src/,
 -- crates/alm-abi, crates/alm-driver, the manifests) newer than that
@@ -88,20 +91,41 @@ end
 local script_dir = arg[0]:match("^(.*)[/\\][^/\\]+$") or "."
 local function shq(s) return "'" .. s:gsub("'", "'\\''") .. "'" end
 
-local ROOT
-do
-  local f = io.popen("cd " .. shq(script_dir) .. " 2>/dev/null && pwd")
-  ROOT = f and f:read("*l")
+local function resolve_dir(d)
+  local f = io.popen("cd " .. shq(d) .. " 2>/dev/null && pwd")
+  local out = f and f:read("*l")
   if f then f:close() end
-  if not ROOT or ROOT == "" then die("cannot resolve the repo root from " .. script_dir) end
+  return (out and out ~= "") and out or nil
 end
+
+-- canonical spelling of a path: the directory is resolved (cd + pwd),
+-- so `.`/`..`/symlink spellings collapse to the one form a prefix test
+-- can match — ./target/debug/alm must be seen as target/debug/alm, or
+-- the profile stays unnamed and the guard silently skips (measured: the
+-- ./ spelling graded a stale channel green). A directory that does not
+-- resolve returns the path unchanged; the existence check below
+-- reports it.
+local function canonical_path(p)
+  local dir, base = p:match("^(.*)/([^/]+)$")
+  if not dir then dir, base = ".", p end
+  if dir == "" then dir = "/" end
+  local rdir = resolve_dir(dir)
+  if not rdir then return p end
+  return (rdir == "/" and "" or rdir) .. "/" .. base
+end
+
+local ROOT = resolve_dir(script_dir)
+if not ROOT then die("cannot resolve the repo root from " .. script_dir) end
 
 -- the channel the gate grades. With no ALM_BIN set: the release
 -- channel — target/release/alm, the end product; the debug build is
 -- never taken silently. ALM_BIN names a binary and with it a channel:
 -- a relative name resolves against the repo root (the root is where
--- every exec runs), and a binary under target/<profile>/ is this
--- tree's build of that profile — its runtime rides the same directory
+-- every exec runs) and is canonicalized (cd + pwd over its directory),
+-- so ./target/debug/alm and .. spellings name — and guard — the same
+-- channel as the plain spelling; a binary under target/<profile>/ is
+-- this tree's build of that profile — its runtime rides the same
+-- directory
 -- (ALM_TARGET_DIR is compiled into the driver per profile, measured:
 -- the debug driver links target/debug/libalm_rt.a, the release driver
 -- the release one), and the guard below guards the whole channel. A
@@ -109,8 +133,9 @@ end
 -- freshness. An empty ALM_BIN is no name.
 local NAMED = os.getenv("ALM_BIN")
 if NAMED == "" then NAMED = nil end
-local ALM = NAMED and (NAMED:sub(1, 1) == "/" and NAMED or ROOT .. "/" .. NAMED)
-  or ROOT .. "/target/release/alm"
+local ALM = canonical_path(
+  NAMED and (NAMED:sub(1, 1) == "/" and NAMED or ROOT .. "/" .. NAMED)
+    or ROOT .. "/target/release/alm")
 do
   local f = io.open(ALM, "r")
   if not f then
@@ -119,30 +144,72 @@ do
   end
   f:close()
 end
--- this tree's profile for the named binary, or nil for a foreign one
-local PROFILE = ALM:sub(#ROOT + 2):match("^target/([^/]+)/alm$")
+-- this tree's profile for the named binary, or nil for a foreign one;
+-- the ROOT prefix is checked first so a foreign path cannot match by
+-- substring accident
+local PROFILE
+if ALM:sub(1, #ROOT + 1) == ROOT .. "/" then
+  PROFILE = ALM:sub(#ROOT + 2):match("^target/([^/]+)/alm$")
+end
 
 local LUA54 = os.getenv("LUA54") or "lua5.4"
 local LUAJIT = os.getenv("LUAJIT") or "luajit"
-local TMO = tonumber(os.getenv("RIG_TIMEOUT") or 10)
+-- whole seconds only: exec formats the timeout with %d, which raises
+-- "number has no integer representation" on a fraction under lua 5.3+ —
+-- a fractional RIG_TIMEOUT is a config error here, at load, not a
+-- mid-gate traceback
+local TMO_RAW = os.getenv("RIG_TIMEOUT") or "10"
+local TMO = tonumber(TMO_RAW)
+if not TMO or TMO <= 0 or math.floor(TMO) ~= TMO then
+  die("invalid RIG_TIMEOUT: " .. TMO_RAW)
+end
 local CASES = ROOT .. "/cases"
 local SCRATCH = ROOT .. "/target/rig"
-os.execute("mkdir -p " .. shq(SCRATCH))
+local HAVE54, HAVEJIT = false, false
+local PID, scratch_ready = nil, false
 io.stdout:setvbuf("line")
+
+-- the scratch directory is made on first use, not at load: --list and
+-- --shift run nothing and touch nothing. PID (the rig's own, read once
+-- as the popen shell's $PPID) namespaces every file and workdir the
+-- run writes, so two rigs sharing target/rig cannot clobber each other.
+local function ensure_scratch()
+  if scratch_ready then return end
+  os.execute("mkdir -p " .. shq(SCRATCH))
+  local f = io.popen("echo $PPID")
+  local p = f and f:read("*l")
+  if f then f:close() end
+  PID = (p and p:match("^%d+$")) or "0"
+  scratch_ready = true
+end
 
 -- ---------------------------------------------------------------- exec
 
+-- os.execute's shape is the host's: lua5.4/5.5 return true or
+-- nil + "exit"|"signal" + code, luajit returns the raw POSIX wait
+-- status — an exit of 1 arrives as 256, and 256 read raw is >= 128, so
+-- under luajit every refusal graded as an abort (measured: the whole
+-- gate red, `ice 34` with exit 256). n<<8 decodes as n, a signal lands
+-- at 128 + n (the core-dump bit rides the % 128 away), true is 0.
+local function decode_exit(ok, kind, code)
+  if ok == true then return 0 end
+  if type(ok) == "number" then
+    if ok == 0 then return 0 end
+    if ok % 256 == 0 then return math.floor(ok / 256) end
+    return 128 + (ok % 128)
+  end
+  if kind == "exit" then return code or 1 end
+  return 128 + (code or 1)
+end
+
 local seq = 0
 local function exec(dir, cmd)
+  ensure_scratch()
   seq = seq + 1
-  local out, errf = SCRATCH .. "/out." .. seq, SCRATCH .. "/err." .. seq
+  local out = SCRATCH .. "/out." .. PID .. "." .. seq
+  local errf = SCRATCH .. "/err." .. PID .. "." .. seq
   local ok, kind, code = os.execute(string.format(
     "cd %s && timeout -k 1 %d %s >%s 2>%s", shq(dir), TMO, cmd, shq(out), shq(errf)))
-  local code_n
-  if ok == true then code_n = 0
-  elseif type(ok) == "number" then code_n = ok
-  elseif kind == "exit" then code_n = code or 1
-  else code_n = 128 + (code or 1) end
   local rf, ef = io.open(out, "r"), io.open(errf, "r")
   local o = rf and rf:read("*a") or ""
   local e = ef and ef:read("*a") or ""
@@ -150,14 +217,14 @@ local function exec(dir, cmd)
   if ef then ef:close() end
   os.remove(out)
   os.remove(errf)
-  return { code = code_n, out = o, err = e }
+  return { code = decode_exit(ok, kind, code), out = o, err = e }
 end
 
-local function first_line(s) return (s:match("^(.-)\n") or s):gsub("%s+$", "") end
+local function first_line(s) return (s:match("^(.-)\r?\n") or s):gsub("%s+$", "") end
 
 local function installed(bin)
   local ok = os.execute("command -v " .. shq(bin) .. " >/dev/null 2>&1")
-  return ok == true or (type(ok) == "number" and ok == 0) or false
+  return ok == true or (type(ok) == "number" and ok == 0)
 end
 
 -- ---------------------------------------------------------------- lanes
@@ -212,29 +279,36 @@ local function combos(mode)
   return out
 end
 
--- the surface a lane actually runs under: its flags plus, for a
--- preset lane, the flags the preset implies (the catalog matches on
--- this, not on the bare CLI args)
+-- the surface a lane actually runs under, as a set: its flags plus,
+-- for a preset lane, the flags the preset implies (the catalog matches
+-- on this, not on the bare CLI args)
 local function lane_surface(combo)
-  local all = {}
-  for _, f in ipairs(combo.flags) do all[#all + 1] = f end
-  for _, f in ipairs(combo.implied or {}) do all[#all + 1] = f end
-  return all
+  local set = {}
+  for _, f in ipairs(combo.flags) do set[f] = true end
+  for _, f in ipairs(combo.implied or {}) do set[f] = true end
+  return set
 end
 
 local function alm_cmd(flags)
-  local cmd = shq(ALM)
-  for _, f in ipairs(flags) do cmd = cmd .. " " .. f end
-  return cmd
+  local parts = { shq(ALM) }
+  for _, f in ipairs(flags) do parts[#parts + 1] = shq(f) end
+  return table.concat(parts, " ")
+end
+
+local function is_ice(r)
+  return r.code >= 128 or r.err:find("panicked at", 1, true) ~= nil
 end
 
 local function alm_check(src, flags)
   local r = exec(ROOT, alm_cmd(flags) .. " " .. shq(src))
   if r.code == 0 then return { kind = "accept" } end
+  -- a hang is its own verdict too: timeout's own exit code, named
+  -- before the refusal path can swallow it as a message-less refusal
+  if r.code == 124 then return { kind = "timeout", err = r.err, code = r.code } end
   -- an abort is not a refusal (Card 1a): a signal death, or any stderr
   -- carrying Rust's panic header, is its own verdict — a crashed
   -- compiler satisfies no refuse pin
-  if r.code >= 128 or r.err:find("panicked at", 1, true) then
+  if is_ice(r) then
     return { kind = "ice", err = r.err, code = r.code }
   end
   return { kind = "refuse", err = r.err }
@@ -243,19 +317,29 @@ end
 local function alm_run(src, flags, dir)
   os.execute("mkdir -p " .. shq(dir))
   local rb = exec(dir, alm_cmd(flags) .. " -o a --exe " .. shq(src))
-  if rb.code ~= 0 then return { kind = "bfail", err = rb.err } end
+  -- the build phase is the compiler too: a panic or a hang during
+  -- --exe is the same ice/timeout verdict (reported "during build"),
+  -- not a plain build failure
+  if rb.code ~= 0 then
+    if rb.code == 124 then return { kind = "timeout", err = rb.err, code = rb.code } end
+    if is_ice(rb) then return { kind = "ice", err = rb.err, code = rb.code } end
+    return { kind = "bfail", err = rb.err, code = rb.code }
+  end
   local rr = exec(dir, shq("./a"))
   -- the runtime fatal aborts (SIGABRT): the message decides, the code confirms
   if rr.err:find("alm fatal:", 1, true) then
-    return { kind = "fatal", out = rr.out, err = rr.err }
+    return { kind = "fatal", out = rr.out, err = rr.err, code = rr.code }
   end
   if rr.err:find("alm leak error", 1, true) then
-    return { kind = "leak", out = rr.out, err = rr.err }
+    return { kind = "leak", out = rr.out, err = rr.err, code = rr.code }
   end
-  if rr.code == 124 then return { kind = "timeout", out = rr.out, err = rr.err } end
-  if rr.code >= 128 then
-    return { kind = "crash", out = rr.out, err = rr.err }
-  end
+  if rr.code == 124 then return { kind = "timeout", out = rr.out, err = rr.err, code = rr.code } end
+  if rr.code >= 128 then return { kind = "crash", out = rr.out, err = rr.err, code = rr.code } end
+  -- a clean-stderr nonzero exit is its own verdict (efail): the
+  -- runtime's contract is exit 0 on success and stderr markers for
+  -- fatal/leak, and an unexplained code must not grade as ran — the old
+  -- shape could ride the out pins to agree, green
+  if rr.code ~= 0 then return { kind = "efail", out = rr.out, err = rr.err, code = rr.code } end
   return { kind = "ran", out = rr.out, err = rr.err }
 end
 
@@ -283,10 +367,40 @@ end
 -- changes the base-1 spellings, the Luas arbitrate those bytes, and
 -- the base-0 lanes then disagree with the consensus — split:? red.
 
+-- [k] travels with the base: k+1 in exact decimal — tostring(tonumber)
+-- loses digits past 2^53, so the increment runs on the characters
+-- (leading zeros collapse; the value is what shifts)
+local function inc_digits(s)
+  s = s:match("^0*(%d+)$") or "0"
+  local carry, out = 1, {}
+  for i = #s, 1, -1 do
+    local d = (s:byte(i) - 48) + carry
+    if d == 10 then
+      out[i] = "0"
+    else
+      out[i] = string.char(48 + d)
+      carry = 0
+    end
+  end
+  local res = table.concat(out)
+  return carry == 1 and ("1" .. res) or res
+end
+
+local function count_newlines(s, from, to)
+  local c = 0
+  local pos = from
+  while true do
+    local nl = s:find("\n", pos, true)
+    if not nl or nl > to then return c end
+    c = c + 1
+    pos = nl + 1
+  end
+end
+
 local function shift_up(src, name)
   local n = #src
   local i, line = 1, 1
-  local tokens, skip, holds = {}, {}, {}
+  local tokens, holds = {}, {}
   while i <= n do
     local c = src:sub(i, i)
     if c == "\n" then
@@ -297,26 +411,35 @@ local function shift_up(src, name)
         local closer = "]" .. string.rep("=", #opener - 4) .. "]"
         local e = src:find(closer, i + #opener, true)
         local to = e and (e + #closer - 1) or n
-        for j = i, to do
-          if src:sub(j, j) == "\n" then line = line + 1 end
-        end
-        skip[#skip + 1] = { i, to }
+        line = line + count_newlines(src, i, to)
         i = to + 1
       else
         local e = src:find("\n", i, true) or (n + 1)
         if (src:sub(i + 2, e - 1):gsub("%s+", "")) == "@" then holds[line] = true end
-        skip[#skip + 1] = { i, e - 1 }
         i = e
       end
     elseif c == '"' or c == "'" then
-      local from, q = i, c
+      local q = c
       i = i + 1
       while true do
         local d = src:sub(i, i)
+        -- the transform refuses to guess past a broken string: an
+        -- unterminated quote is a config error naming the line, not a
+        -- silent scan shift (a lexer-error probe case runs shift: off)
         if d == "" then die(name .. ": unterminated string at line " .. line) end
         if d == "\\" then
-          i = i + 2
-          if src:sub(i - 1, i - 1) == "\n" then line = line + 1 end
+          -- a backslash-newline continues the string; \r and \r\n are
+          -- newlines to Lua too
+          local nxt = src:sub(i + 1, i + 1)
+          if nxt == "\n" then
+            line, i = line + 1, i + 2
+          elseif nxt == "\r" and src:sub(i + 2, i + 2) == "\n" then
+            line, i = line + 1, i + 3
+          elseif nxt == "\r" then
+            line, i = line + 1, i + 2
+          else
+            i = i + 2
+          end
         elseif d == q then
           i = i + 1
           break
@@ -326,27 +449,23 @@ local function shift_up(src, name)
           i = i + 1
         end
       end
-      skip[#skip + 1] = { from, i - 1 }
     elseif c == "[" then
       local opener = src:match("^%[=*%[", i)
       if opener then
         local closer = "]" .. string.rep("=", #opener - 2) .. "]"
         local e = src:find(closer, i + #opener, true)
         local to = e and (e + #closer - 1) or n
-        for j = i, to do
-          if src:sub(j, j) == "\n" then line = line + 1 end
-        end
-        skip[#skip + 1] = { i, to }
+        line = line + count_newlines(src, i, to)
         i = to + 1
       else
         local ws1, digits, ws2 = src:match("^%[(%s*)(%d+)(%s*)%]", i)
         if digits then
-          local full = "[" .. ws1 .. digits .. ws2 .. "]"
+          local len = 2 + #ws1 + #digits + #ws2
           tokens[#tokens + 1] = {
-            from = i, to = i + #full - 1, line = line,
-            repl = "[" .. ws1 .. tostring(tonumber(digits) + 1) .. ws2 .. "]",
+            from = i, to = i + len - 1, line = line,
+            repl = "[" .. ws1 .. inc_digits(digits) .. ws2 .. "]",
           }
-          i = i + #full
+          i = i + len
         else
           i = i + 1
         end
@@ -377,11 +496,12 @@ local function shift_up(src, name)
 end
 
 local function write_shifted(src, name)
+  ensure_scratch()
   local f = io.open(src, "r")
   if not f then die("cannot read " .. src) end
   local text = f:read("*a")
   f:close()
-  local path = SCRATCH .. "/" .. name .. ".s1.lua"
+  local path = SCRATCH .. "/" .. name .. "." .. PID .. ".s1.lua"
   local g = assert(io.open(path, "w"))
   g:write(shift_up(text, name))
   g:close()
@@ -406,6 +526,7 @@ do
       "local x = a[i] + a[i + 1] + a[0x2]\n" },
     { "local x = a[ 3 ]\n", "local x = a[ 4 ]\n" },
     { "local x = t.x[0]\n", "local x = t.x[1]\n" },
+    { "local x = a[99999999999999999999]\n", "local x = a[100000000000000000000]\n" },
   }
   for _, c in ipairs(cases) do
     local got = shift_up(c[1], "shift self-test")
@@ -443,54 +564,39 @@ local CATALOG = {
     closes = "--len=run --index-base=1" },
 }
 
+-- the catalog is indexed once at load: ids are unique and never "?"
+-- (the .want's unnamed-split pin), closes tokens are pre-split, and a
+-- `split:` pin naming an unknown id is a config error at load instead
+-- of a pardon that can never apply
+local CATALOG_BY_ID = {}
 for _, e in ipairs(CATALOG) do
-  if type(e.id) ~= "string" or type(e.law) ~= "string" then
+  if type(e.id) ~= "string" or e.id == "" or e.id == "?" or type(e.law) ~= "string" then
     die("catalog entry '" .. tostring(e.id) .. "' is malformed")
   end
+  if CATALOG_BY_ID[e.id] then
+    die("duplicate catalog id '" .. e.id .. "'")
+  end
+  e.close_tokens = {}
   if e.closes then
     for tok in e.closes:gmatch("%S+") do
       if not tok:match("^%-%-%S+=") then
         die("catalog entry '" .. e.id .. "': bad closes token '" .. tok .. "'")
       end
+      e.close_tokens[#e.close_tokens + 1] = tok
     end
   end
-end
-
-local function setting_present(surface, setting)
-  for _, f in ipairs(surface) do
-    if f == setting then return true end
-  end
-  return false
-end
-
-local function closes_hit(entry, surface)
-  if not entry.closes then return false end
-  for tok in entry.closes:gmatch("%S+") do
-    if setting_present(surface, tok) then return true end
-  end
-  return false
+  CATALOG_BY_ID[e.id] = e
 end
 
 -- Every entry whose closing settings are all absent from the lane's
 -- surface applies to it; unconditional entries apply everywhere.
-local function catalog_ids(entries, combo)
-  local surface = lane_surface(combo)
-  local ids, conditional = {}, {}
-  for _, e in ipairs(entries) do
-    if not closes_hit(e, surface) then
-      if e.closes then conditional[#conditional + 1] = e.id
-      else ids[#ids + 1] = e.id end
-    end
+local function catalog_applies(id, surface)
+  local e = CATALOG_BY_ID[id]
+  if not e then return false end
+  for _, tok in ipairs(e.close_tokens) do
+    if surface[tok] then return false end
   end
-  for _, id in ipairs(conditional) do ids[#ids + 1] = id end
-  return ids
-end
-
-local function catalog_applies(entries, id, combo)
-  for _, got in ipairs(catalog_ids(entries, combo)) do
-    if got == id then return true end
-  end
-  return false
+  return true
 end
 
 -- ---------------------------------------------------------------- want
@@ -498,28 +604,127 @@ end
 local PAT_MAGIC = "[%%%(%)%[%]%.%+%-%*%?%^%$]"
 local function pat(s) return (s:gsub(PAT_MAGIC, "%%%0")) end
 
--- a pin's pattern must compile: whether a malformed pattern errors is
--- a property of the subject it traverses (a[ never reaches its [
--- against a stderr with no 'a'), so an unvalidated pin fails at a
--- different place on every run — a mid-gate traceback or a plain
--- mismatch, decided by the bytes, never by the pin. The probe carries
--- every byte value plus doubled letters and digits: a literal prefix
--- short enough to hand-write finds its match and the traversal
--- reaches what is broken.
-local PROBE = (function()
-  local t = {}
-  for b = 1, 255 do t[#t + 1] = string.char(b) end
-  for _ = 1, 2 do
-    for b = 48, 57 do t[#t + 1] = string.char(b) end
-    for b = 97, 122 do t[#t + 1] = string.char(b) end
+-- a pin's pattern must compile, and the check cannot depend on the
+-- subject it will later traverse: whether a malformed pattern errors
+-- is a property of the traversal (find("", "a[") is a clean nil;
+-- find("abc", "a[") raises — both measured), so a byte-probe validated
+-- only the shapes its traversal reached. Measured, the probe's reach
+-- was narrower than designed: its byte run contains no "foo" (the
+-- letters ride it only as the bare alphabet), so /foo[/ returned nil —
+-- clean load — while /f[/ raised, and an anchored /^foo%1/ died at the
+-- anchor before its break; both loaded silently and failed shapelessly
+-- at grade time. The validator walks the pattern the way lstrlib
+-- compiles it — charsets ([]a], [^]a], [%]], escapes), %bxy, %f[set],
+-- capture balance and the 32-capture ceiling, backrefs only to
+-- captures already closed, quantifiers — and a final pcall against the
+-- empty subject catches whatever the walk does not model. Uncompilable
+-- stays the empty-pattern law's sibling: config error, exit 2, at its
+-- line, with the interpreter's own word for what is wrong.
+local function scan_charset(p, i)
+  local n = #p
+  local j = i + 1
+  if j <= n and p:sub(j, j) == "^" then j = j + 1 end
+  while true do
+    if j > n then return nil, "malformed pattern (missing ']')" end
+    if p:sub(j, j) == "%" then
+      j = j + 1
+      if j > n then return nil, "malformed pattern (ends with '%')" end
+      j = j + 1
+    else
+      j = j + 1
+    end
+    if j <= n and p:sub(j, j) == "]" then return j + 1 end
   end
-  return table.concat(t)
-end)()
+end
+
+local function validate_pattern(p)
+  local n = #p
+  local i = p:sub(1, 1) == "^" and 2 or 1
+  local stack, closed, ncap = {}, {}, 0
+  while i <= n do
+    local c = p:sub(i, i)
+    if c == "(" then
+      ncap = ncap + 1
+      if ncap > 32 then return nil, "too many captures" end
+      if p:sub(i + 1, i + 1) == ")" then
+        closed[ncap] = true
+        i = i + 2
+      else
+        stack[#stack + 1] = ncap
+        i = i + 1
+      end
+    elseif c == ")" then
+      if #stack == 0 then return nil, "invalid pattern capture" end
+      closed[stack[#stack]] = true
+      stack[#stack] = nil
+      i = i + 1
+    elseif c == "$" and i == n then
+      i = i + 1
+    elseif c == "%" then
+      if i == n then return nil, "malformed pattern (ends with '%')" end
+      local e = p:sub(i + 1, i + 1)
+      if e == "b" then
+        if i + 3 > n then return nil, "malformed pattern (missing arguments to '%b')" end
+        i = i + 4
+      elseif e == "f" then
+        if p:sub(i + 2, i + 2) ~= "[" then
+          return nil, "missing '[' after '%f' in pattern"
+        end
+        local nxt, err = scan_charset(p, i + 2)
+        if not nxt then return nil, err end
+        i = nxt
+      elseif e >= "0" and e <= "9" then
+        local k = tonumber(e)
+        if k == 0 or k > ncap or not closed[k] then
+          return nil, "invalid capture index %" .. e
+        end
+        i = i + 2
+      else
+        i = i + 2
+        local q = p:sub(i, i)
+        if q == "*" or q == "+" or q == "-" or q == "?" then i = i + 1 end
+      end
+    elseif c == "[" then
+      local nxt, err = scan_charset(p, i)
+      if not nxt then return nil, err end
+      i = nxt
+      local q = p:sub(i, i)
+      if q == "*" or q == "+" or q == "-" or q == "?" then i = i + 1 end
+    else
+      i = i + 1
+      local q = p:sub(i, i)
+      if q == "*" or q == "+" or q == "-" or q == "?" then i = i + 1 end
+    end
+  end
+  if #stack > 0 then return nil, "unfinished capture" end
+  local ok, err = pcall(string.find, "", p)
+  if not ok then return nil, err end
+  return true
+end
+
+-- the validator guards itself before anything depends on it
+do
+  local good = {
+    "^abc$", "[]a]", "[^]a]", "[%]]", "(%a+)%1", "((%d+)%2)",
+    "foo$bar", "%b()", "%f[%a_]", "%(foo%)", "a%%*", "()x",
+  }
+  for _, p in ipairs(good) do
+    local ok, err = validate_pattern(p)
+    if not ok then die("pattern validator self-test rejected valid /" .. p .. "/: " .. err) end
+  end
+  local bad = {
+    "foo[", "^foo[", "(foo", "foo)", "foo%", "foo%b", "foo%ba",
+    "foo%f", "foo%fa", "foo%0", "foo%1", "foo(%1)", "[]", "[^]", "[%]",
+  }
+  for _, p in ipairs(bad) do
+    if validate_pattern(p) then die("pattern validator self-test accepted invalid /" .. p .. "/") end
+  end
+end
 
 local function pin_pattern(name, ln, p)
-  local ok, err = pcall(string.find, PROBE, p)
+  local ok, err = validate_pattern(p)
   if not ok then
-    die(name .. ".want line " .. ln .. ": pattern does not compile: /" .. p .. "/\n" .. err)
+    die(name .. ".want line " .. ln .. ": invalid pattern /" .. p .. "/ — " .. err)
   end
 end
 
@@ -534,6 +739,7 @@ local function load_want(name)
   local f = io.open(CASES .. "/" .. name .. ".want", "r")
   if not f then return nil end
   local w = { matrix = "full" }
+  local seen = {}
   local ln = 0
   for line in f:lines() do
     ln = ln + 1
@@ -542,6 +748,10 @@ local function load_want(name)
       local key, rest = line:match("^(%S+)%:%s*(.+)$")
       local function bad() die(name .. ".want line " .. ln .. ": unknown directive: " .. line) end
       if not key then bad() end
+      -- every directive is single-valued: a repeat is a config error at
+      -- its second line, not a silent last-one-wins
+      if seen[key] then die(name .. ".want line " .. ln .. ": duplicate " .. key .. " directive") end
+      seen[key] = true
       if key == "matrix" then
         if rest ~= "full" and rest ~= "minimal" and rest ~= "off" then bad() end
         w.matrix = rest
@@ -580,15 +790,15 @@ local function load_want(name)
         if rest ~= "agree" and rest ~= "split" then bad() end
         w.pair = rest
       elseif key == "split" then
-        if w.split_id then die(name .. ".want line " .. ln .. ": duplicate split pin") end
+        if rest ~= "?" and not CATALOG_BY_ID[rest] then
+          die(name .. ".want line " .. ln .. ": unknown split id '" .. rest .. "'")
+        end
         w.split_id = rest
       elseif key == "shift" then
         if rest ~= "on" and rest ~= "off" then bad() end
-        if w.shift ~= nil then die(name .. ".want line " .. ln .. ": duplicate shift directive") end
         w.shift = rest
       elseif key == "oracle" then
         if rest ~= "lua-fails" then bad() end
-        if w.oracle then die(name .. ".want line " .. ln .. ": duplicate oracle directive") end
         w.oracle = rest
       elseif key == "stable" then
         if rest ~= "refuse" and rest ~= "agree" then bad() end
@@ -604,8 +814,11 @@ end
 
 -- ---------------------------------------------------------------- observe
 
-local function verdict_of(check, run, pair, entries, combo, check_only, pinned, default_out)
+local function verdict_of(check, run, pair, surface, check_only, pinned, default_out)
   if check.kind == "ice" then return "ice" end
+  -- a hung compile is its own verdict, before the refusal path can
+  -- dress it as a message-less refusal
+  if check.kind == "timeout" then return "timeout" end
   if check.kind == "refuse" then return "refuse" end
   if check_only then return "accept?" end
   if run.kind ~= "ran" then return run.kind end
@@ -615,19 +828,19 @@ local function verdict_of(check, run, pair, entries, combo, check_only, pinned, 
   -- law applies to this lane, and the lane's stdout matches the
   -- default lane's — a catalogued split cannot excuse a different
   -- wrong answer on a sibling lane. Anything else is a finding.
-  if pinned and default_out and run.out == default_out
-      and catalog_applies(entries, pinned, combo) then
+  if pinned and default_out and run.out == default_out and catalog_applies(pinned, surface) then
     return "split:" .. pinned
   end
   return "split:?"
 end
 
-local function lane_uses_base1(combo)
-  return setting_present(lane_surface(combo), "--index-base=1")
-end
-
-local function observe(name, src, arb, matrix_mode, check_only, entries, pinned)
-  os.execute("rm -rf " .. shq(SCRATCH .. "/" .. name))
+local function observe(name, src, arb, matrix_mode, check_only, pinned)
+  ensure_scratch()
+  -- the workdir is PID-scoped and wiped at the start of every observe;
+  -- whether it survives the case is the caller's law (a red case keeps
+  -- its artifacts for inspection, a clean one leaves no clutter)
+  local workdir = SCRATCH .. "/" .. name .. "." .. PID
+  os.execute("rm -rf " .. shq(workdir))
   local lanes = combos(matrix_mode)
   -- the Luas always arbitrate the base-1 materialization (arb); every
   -- --index-base=1 alm lane runs those same bytes, the rest run the
@@ -655,19 +868,20 @@ local function observe(name, src, arb, matrix_mode, check_only, entries, pinned)
   end
   local details = {}
   for ci, combo in ipairs(lanes) do
-    local lsrc = lane_uses_base1(combo) and arb or src
+    local surface = lane_surface(combo)
+    local lsrc = surface["--index-base=1"] and arb or src
     local check = alm_check(lsrc, combo.flags)
     local run
     if check.kind == "accept" and not check_only then
-      run = alm_run(lsrc, combo.flags, SCRATCH .. "/" .. name .. "/" .. ci)
+      run = alm_run(lsrc, combo.flags, workdir .. "/" .. ci)
     end
-    details[ci] = { combo = combo, check = check, run = run }
+    details[ci] = { combo = combo, surface = surface, check = check, run = run }
   end
   -- verdicts second pass: the sibling rule needs the default lane's
   -- stdout (details[1] is the default lane)
   local dout = details[1].run and details[1].run.kind == "ran" and details[1].run.out
   for _, dt in ipairs(details) do
-    dt.v = verdict_of(dt.check, dt.run, pair, entries, dt.combo, check_only, pinned, dout)
+    dt.v = verdict_of(dt.check, dt.run, pair, dt.surface, check_only, pinned, dout)
   end
   return { l54 = l54, ljit = ljit, pair = pair, details = details }
 end
@@ -682,10 +896,10 @@ local function judge_lua_slot(want, slot, res, label, add)
     return
   end
   if kind == "runs" and res.kind ~= "ran" then
-    add(label .. ": runs — but it failed:\n" .. res.err)
+    add(label .. ": runs — but it failed:\n" .. (res.err or ""))
   elseif kind == "out" then
     if res.kind ~= "ran" then
-      add(label .. ": out /" .. patv .. "/ — but it failed:\n" .. res.err)
+      add(label .. ": out /" .. patv .. "/ — but it failed:\n" .. (res.err or ""))
     elseif not res.out:find(patv, 1, false) then
       add(label .. ": out /" .. patv .. "/ — stdout was:\n" .. res.out)
     end
@@ -706,19 +920,30 @@ local function judge(want, obs, check_only, add, note)
   -- satisfies none of them meaningfully — the ice report is the story
   local iced
   for _, dt in ipairs(obs.details) do
-    if dt.check.kind == "ice" then
+    -- the verdict decides, not the phase: an abort during the --exe
+    -- build is the compiler crashing too
+    if dt.v == "ice" then
       iced = true
-      add("ICE on lane [" .. dt.combo.label .. "] (exit " .. (dt.check.code or "?")
-        .. "):\n" .. dt.check.err)
+      local src_res = dt.check.kind == "ice" and dt.check or dt.run
+      local phase = dt.check.kind == "ice" and "" or " during build"
+      add("ICE" .. phase .. " on lane [" .. dt.combo.label .. "] (exit "
+        .. (src_res.code or "?") .. "):\n" .. src_res.err)
     end
   end
   if iced then return end
 
+  for _, dt in ipairs(obs.details) do
+    if dt.check.kind == "timeout" then
+      add("compile timeout on lane [" .. dt.combo.label .. "]:\n" .. (dt.check.err or ""))
+    end
+  end
+
   if want.alm == "accept" and d.check.kind ~= "accept" then
-    add("alm: accept — the compile refused:\n" .. d.check.err)
+    add("alm: accept — the compile did not accept (" .. d.check.kind .. "):\n"
+      .. (d.check.err or ""))
   elseif want.alm == "refuse" then
     if d.check.kind ~= "refuse" then
-      add("alm: refuse /" .. want.alm_pat .. "/ — the compile accepted")
+      add("alm: refuse /" .. want.alm_pat .. "/ — observed " .. d.check.kind)
     elseif not d.check.err:find(want.alm_pat, 1, false) then
       add("alm: refuse /" .. want.alm_pat .. "/ — message mismatch:\n" .. d.check.err)
     end
@@ -727,7 +952,7 @@ local function judge(want, obs, check_only, add, note)
   if want.stable == "refuse" then
     for _, dt in ipairs(obs.details) do
       if dt.check.kind ~= "refuse" then
-        add("stable: refuse — lane [" .. dt.combo.label .. "] accepts")
+        add("stable: refuse — lane [" .. dt.combo.label .. "] is " .. dt.check.kind)
       elseif want.alm_pat and not dt.check.err:find(want.alm_pat, 1, false) then
         add("stable: refuse — lane [" .. dt.combo.label .. "] message mismatch:\n" .. dt.check.err)
       end
@@ -822,8 +1047,10 @@ local function judge(want, obs, check_only, add, note)
       end
     elseif dt.v == "leak" then
       add("leak on " .. where .. ":\n" .. ((dt.run and dt.run.err) or ""))
-    elseif dt.v == "bfail" or dt.v == "timeout" or dt.v == "crash" then
-      add(dt.v .. " on " .. where .. ":\n"
+    elseif dt.v == "bfail" or dt.v == "efail" or dt.v == "crash"
+        or (dt.v == "timeout" and dt.run and dt.run.kind == "timeout") then
+      local extra = dt.v == "efail" and (" (exit " .. tostring(dt.run and dt.run.code) .. ")") or ""
+      add(dt.v .. extra .. " on " .. where .. ":\n"
         .. (dt.run and (dt.run.err ~= "" and dt.run.err or dt.run.out) or ""))
     end
   end
@@ -836,26 +1063,37 @@ local function diag_core(err)
   return line:match("Error:%s*(.*)$") or line
 end
 
+-- an empty first line must not mint an empty pattern — the load law
+-- rejects // as matching anything — so it pins the honest weak form
+local function out_pin_pattern(s)
+  local fl = first_line(s)
+  return fl == "" and "^$" or pat(fl)
+end
+
 local function lua_pins(obs, w)
   local slots = { { "lua54", obs.l54 }, { "luajit", obs.ljit } }
   for _, s in ipairs(slots) do
     if s[2] then
       if s[2].kind == "ran" then
-        w[#w + 1] = s[1] .. ": out /" .. pat(first_line(s[2].out)) .. "/"
+        local fl = first_line(s[2].out)
+        w[#w + 1] = fl == "" and (s[1] .. ": runs") or (s[1] .. ": out /" .. pat(fl) .. "/")
       else
-        w[#w + 1] = s[1] .. ": fails /" .. pat(fail_core(s[2].err or "")) .. "/"
+        local fc = fail_core(s[2].err or "")
+        if fc ~= "" then
+          w[#w + 1] = s[1] .. ": fails /" .. pat(fc) .. "/"
+        end
       end
     end
   end
 end
 
-local function freeze_text(src, entries, want, no_shift)
+local function freeze_text(src, want, no_shift)
   -- the shift setting rides the existing .want (a RIG_FORCE re-freeze
   -- of a dialect case must observe what the gate will run); --no-shift
   -- covers the first freeze of a not-yet-declared dialect probe
   local shifton = (not want or want.shift ~= "off") and not no_shift
   local arb = shifton and write_shifted(src, "__freeze") or src
-  local obs = observe("__freeze", src, arb, "off", false, entries, nil)
+  local obs = observe("__freeze", src, arb, "off", false, nil)
   local d = obs.details[1]
   local w = {}
   -- record the mode observed: a re-freeze of a dialect case must not
@@ -868,9 +1106,13 @@ local function freeze_text(src, entries, want, no_shift)
   -- --freeze pins observations, never a crash (Card 1a): an aborting
   -- compile cannot be frozen, and a refusal whose stderr carries no
   -- message would mint an empty pattern, which matches anything
-  if d.check.kind == "ice" then
-    die("freeze: the compiler ICEd (exit " .. (d.check.code or "?")
-      .. ") — an aborting case cannot be frozen:\n" .. d.check.err)
+  if d.v == "ice" then
+    local src_res = d.check.kind == "ice" and d.check or d.run
+    die("freeze: the compiler ICEd (exit " .. (src_res.code or "?")
+      .. ") — an aborting case cannot be frozen:\n" .. src_res.err)
+  end
+  if d.check.kind == "timeout" then
+    die("freeze: the compiler timed out:\n" .. (d.check.err or ""))
   end
   if d.check.kind == "refuse" then
     local msg = diag_core(d.check.err)
@@ -889,6 +1131,9 @@ local function freeze_text(src, entries, want, no_shift)
       -- has none — the pattern is matched by judge, so it must be
       -- a prefix of every lane's fatal line
       local msg = (first_line(run.err):gsub("%s+0x%x+.*$", ""))
+      -- an empty trimmed message would mint exe: fatal // — a pin the
+      -- load law rejects next gate; die instead of poisoning
+      if msg == "" then die("freeze: fatal carries no message") end
       w[#w + 1] = "exe: fatal /" .. pat(msg) .. "/"
       if obs.pair.kind == "consensus" then
         w[#w + 1] = "pair: agree"
@@ -905,9 +1150,9 @@ local function freeze_text(src, entries, want, no_shift)
         w[#w + 1] = "pair: agree"
       elseif obs.pair.kind == "pair-split" then
         w[#w + 1] = "pair: split"
-        w[#w + 1] = "exe: out /" .. pat(first_line(run.out)) .. "/"
+        w[#w + 1] = "exe: out /" .. out_pin_pattern(run.out) .. "/"
       else
-        w[#w + 1] = "exe: out /" .. pat(first_line(run.out)) .. "/"
+        w[#w + 1] = "exe: out /" .. out_pin_pattern(run.out) .. "/"
       end
     else
       die("freeze: the default lane did not run (" .. run.kind .. "):\n"
@@ -919,7 +1164,10 @@ local function freeze_text(src, entries, want, no_shift)
     lua_pins(obs, w)
   end
 
-  os.execute("rm -rf " .. shq(SCRATCH .. "/__freeze"))
+  -- a successful freeze leaves no scratch behind; a dying one leaves
+  -- its artifacts for inspection
+  if arb ~= src then os.remove(arb) end
+  os.execute("rm -rf " .. shq(SCRATCH .. "/__freeze." .. PID))
   return table.concat(w, "\n") .. "\n"
 end
 
@@ -952,14 +1200,20 @@ for _, a in ipairs(arg) do
   elseif filter then die("one filter only")
   else filter = a end
 end
+-- bare --freeze freezes every probe (skipping .want'd cases), bare
+-- --shift prints every materialization; the modes never mix
+local modes = (list_only and 1 or 0) + (shift_show and 1 or 0) + (freeze_name and 1 or 0)
+if modes > 1 then die("--list, --shift, and --freeze are mutually exclusive") end
 
 local names = {}
 do
-  local f = io.popen("cd " .. shq(CASES) .. " && ls *.lua 2>/dev/null | sort")
+  -- byte-order sort, independent of the environment's locale: the same
+  -- corpus reads in the same order on every machine
+  local f = io.popen("cd " .. shq(CASES)
+    .. " && find . -maxdepth 1 -name '*.lua' 2>/dev/null | sed 's|^\\./||;s|\\.lua$||' | LC_ALL=C sort")
   if not f then die("cannot read " .. CASES) end
   for n in f:lines() do
-    local n = n:gsub("%.lua$", "")
-    if n:sub(1, 1) ~= "_" then names[#names + 1] = n end
+    if n ~= "" and n:sub(1, 1) ~= "_" then names[#names + 1] = n end
   end
   f:close()
 end
@@ -1071,11 +1325,11 @@ if freeze_name then
     local want_path = CASES .. "/" .. n .. ".want"
     local existing = io.open(want_path, "r")
     if existing and not os.getenv("RIG_FORCE") then
-      if existing then existing:close() end
+      existing:close()
       print("SKIP   " .. n .. " — .want exists (set RIG_FORCE=1 to overwrite)")
     else
       if existing then existing:close() end
-      local text = freeze_text(CASES .. "/" .. n .. ".lua", CATALOG, load_want(n), no_shift)
+      local text = freeze_text(CASES .. "/" .. n .. ".lua", load_want(n), no_shift)
       local f = assert(io.open(want_path, "w"))
       f:write(text)
       f:close()
@@ -1100,7 +1354,7 @@ for _, n in ipairs(names) do
   local shifton = not want or want.shift ~= "off"
   local arb = shifton and write_shifted(src, n) or src
   local pinned = want and want.split_id or nil
-  local obs = observe(n, src, arb, want and want.matrix or "full", check_only, CATALOG, pinned)
+  local obs = observe(n, src, arb, want and want.matrix or "full", check_only, pinned)
   lanes_total = lanes_total + #obs.details
 
   local problems, notes = {}, {}
@@ -1112,7 +1366,7 @@ for _, n in ipairs(names) do
   else
     probes = probes + 1
     for _, dt in ipairs(obs.details) do
-      if dt.check.kind == "ice" then probe_ice[#probe_ice + 1] = dt end
+      if dt.v == "ice" then probe_ice[#probe_ice + 1] = dt end
     end
   end
 
@@ -1138,15 +1392,26 @@ for _, n in ipairs(names) do
     if #probe_ice > 0 then
       fails = fails + 1 -- an aborting case cannot be green, even as a probe (Card 1a)
       local dt = probe_ice[1]
+      local src_res = dt.check.kind == "ice" and dt.check or dt.run
       print("        ICE on " .. #probe_ice .. " of " .. #obs.details .. " lanes (exit "
-        .. (dt.check.code or "?") .. "):")
-      print("        " .. (dt.check.err:gsub("\n", "\n        ")))
+        .. (src_res.code or "?") .. "):")
+      print("        " .. (src_res.err:gsub("\n", "\n        ")))
     else
       print("        ↑ freeze with: lua test.lua --freeze " .. n)
     end
   end
   for _, note in ipairs(notes) do
     print("        · " .. note)
+  end
+
+  -- the scratch law: a red case keeps its workdir and its base-1
+  -- materialization on disk for inspection (target/rig/<case>.<pid>/);
+  -- a clean case leaves no clutter. A probe keeps its artifacts too —
+  -- an unnamed split is a finding worth inspecting — unless it ran
+  -- clean of ICEs.
+  if (want and #problems == 0) or (not want and #probe_ice == 0) then
+    if arb ~= src then os.remove(arb) end
+    os.execute("rm -rf " .. shq(SCRATCH .. "/" .. n .. "." .. PID))
   end
 end
 
