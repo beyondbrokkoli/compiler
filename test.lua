@@ -25,7 +25,9 @@
 -- crates/alm-abi, crates/alm-driver, the manifests) newer than the
 -- binary, or a file under crates/alm-rt newer than
 -- target/release/libalm_rt.a, is a config error naming
--- cargo build --release --workspace.
+-- cargo build --release --workspace. The binary it runs is
+-- target/release/alm, the end product — the debug build is never
+-- taken silently; ALM_BIN names whatever else grades.
 --
 -- Shift routing: cases are canonical base-0 programs — the default
 -- lane and every lane without --index-base=1 run the file verbatim.
@@ -89,14 +91,22 @@ do
   if not ROOT or ROOT == "" then die("cannot resolve the repo root from " .. script_dir) end
 end
 
-local ALM = os.getenv("ALM_BIN")
-if not ALM then
-  for _, p in ipairs({ "target/release/alm", "target/debug/alm" }) do
-    local f = io.open(ROOT .. "/" .. p, "r")
-    if f then f:close() ALM = ROOT .. "/" .. p break end
+-- the binary the gate grades: target/release/alm — the end product.
+-- No fall-back: a resolver that quietly took target/debug/alm would
+-- grade a build no message on this rig names, and the stale guard
+-- below would measure its freshness against the wrong binary.
+-- ALM_BIN names another binary and owns it — its existence here, its
+-- freshness in the guard.
+local NAMED = os.getenv("ALM_BIN")
+local ALM = NAMED or ROOT .. "/target/release/alm"
+do
+  local f = io.open(ALM, "r")
+  if not f then
+    if NAMED then die("ALM_BIN names no binary: " .. ALM) end
+    die("no target/release/alm — run cargo build --release --workspace, or set ALM_BIN")
   end
+  f:close()
 end
-if not ALM then die("no alm binary — run cargo build --release --workspace, or set ALM_BIN") end
 
 local LUA54 = os.getenv("LUA54") or "lua5.4"
 local LUAJIT = os.getenv("LUAJIT") or "luajit"
@@ -946,8 +956,9 @@ end
 HAVE54 = installed(LUA54)
 HAVEJIT = installed(LUAJIT)
 
--- Card 1b: the stale-build guard. The rig grades whatever binary it
--- finds; a tree newer than that binary means the gate would grade a
+-- Card 1b: the stale-build guard. The rig grades the binary it
+-- resolved (target/release/alm, or the one ALM_BIN names); a tree
+-- newer than that binary means the gate would grade a
 -- build that is not this tree (STATUS 5.2 — a bare cargo build or
 -- check touches neither the binary nor the runtime, and the gate runs
 -- the stale ones green). Two faces, because the linking splits them:
