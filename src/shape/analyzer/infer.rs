@@ -1,5 +1,6 @@
 use super::*;
 use crate::ast::has_early_exit;
+use crate::shape::facts::NilKey;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum NumExpr {
@@ -415,6 +416,11 @@ impl Analyzer {
                 None => None,
             }
         };
+        if self.nil_gate()
+            && let Some(k) = &const_key
+        {
+            self.note_nil_read(expr.id(), &sites, k);
+        }
         let claimed_rows: BTreeSet<usize> = self
             .lattice
             .claimed_ghosts
@@ -590,10 +596,22 @@ impl Analyzer {
                                 &BTreeSet::from([id]),
                             )?;
                         }
-                    } else if let CtorKey::Const { slot, .. } = k
-                        && rec.on()
-                    {
-                        self.check_key_threshold(rec, Some(*slot), &BTreeSet::from([id]))?;
+                        match ke {
+                            Expr::String { value, .. } => {
+                                self.note_nil_write(id, &NilKey::Str(value.clone()));
+                            }
+                            _ => match const_key_value(ke, self.surface.index_base()) {
+                                Some(slot) => self.note_nil_write(id, &NilKey::Int(slot)),
+                                None => self.note_nil_dyn(id, &kt),
+                            },
+                        }
+                    } else if let CtorKey::Str(name) = k {
+                        self.note_nil_write(id, &NilKey::Str(name.clone()));
+                    } else if let CtorKey::Const { slot, .. } = k {
+                        if rec.on() {
+                            self.check_key_threshold(rec, Some(*slot), &BTreeSet::from([id]))?;
+                        }
+                        self.note_nil_write(id, &NilKey::Int(*slot));
                     }
                     let (t, esites, elineage) = self.infer_expr(rec, e)?;
                     if matches!(t, Pending)
@@ -611,6 +629,9 @@ impl Analyzer {
                         {
                             row_sites.push(s);
                         }
+                        // the entry's table now lives inside this row —
+                        // every absence proof on it dies (Card 13c)
+                        self.note_nil_escape(esites.iter().copied());
                         if let Some(&child_site) = self.lattice.sites.get(&e.id()) {
                             self.lattice
                                 .child_sites
@@ -851,7 +872,10 @@ impl Analyzer {
                 let name = name.as_str();
                 let Some(fn_ptr) = self.resolve_fn(name) else {
                     for a in args {
-                        self.infer_expr(rec, a)?;
+                        let (at, asites, _) = self.infer_expr(rec, a)?;
+                        if matches!(at, Tbl(_)) {
+                            self.note_nil_escape(asites.iter().copied());
+                        }
                         self.check_uses(rec, a)?;
                     }
                     return Ok((Pending, BTreeSet::new(), BTreeMap::new()));
@@ -996,7 +1020,10 @@ impl Analyzer {
                             ret_pinned = true;
                         }
                     }
-                    let (_, sites, arg_lineage) = self.infer_expr(rec, a)?;
+                    let (at, sites, arg_lineage) = self.infer_expr(rec, a)?;
+                    if matches!(at, Tbl(_)) {
+                        self.note_nil_escape(sites.iter().copied());
+                    }
                     if let Some(p) = params.get(i)
                         && let Some(stored) = &stored_params
                         && stored.contains(p)

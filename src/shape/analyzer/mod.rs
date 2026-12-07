@@ -22,6 +22,7 @@ mod fast_lane;
 mod functions;
 mod infer;
 mod lattice;
+mod nil;
 mod omni;
 mod pins;
 mod rebind;
@@ -261,6 +262,14 @@ struct ReadSideState {
     row_links: BTreeMap<usize, BTreeSet<usize>>,
     user_store_sites: BTreeSet<usize>,
     boundary_fed: BTreeSet<usize>,
+    // the Absent fact's accumulators (Card 13c) — gated on --nil=minimal,
+    // see nil.rs; empty on the default surface
+    nil_written_int: BTreeMap<usize, BTreeSet<i64>>,
+    nil_written_str: BTreeMap<usize, BTreeSet<String>>,
+    nil_dyn_int: BTreeSet<usize>,
+    nil_dyn_str: BTreeSet<usize>,
+    nil_escaped: BTreeSet<usize>,
+    nil_read_candidates: BTreeMap<NodeId, BTreeSet<(usize, facts::NilKey)>>,
 }
 
 struct LayoutFactsState {
@@ -487,6 +496,12 @@ pub fn analyze(ctx: &AnalysisContext<'_>, walk_pins: bool, surface: &Surface) ->
             row_links: BTreeMap::new(),
             user_store_sites: BTreeSet::new(),
             boundary_fed: BTreeSet::new(),
+            nil_written_int: BTreeMap::new(),
+            nil_written_str: BTreeMap::new(),
+            nil_dyn_int: BTreeSet::new(),
+            nil_dyn_str: BTreeSet::new(),
+            nil_escaped: BTreeSet::new(),
+            nil_read_candidates: BTreeMap::new(),
         },
         layout: LayoutFactsState {
             name_dense: BTreeMap::new(),
@@ -832,6 +847,8 @@ impl Recorded {
         diagnostics.append(&mut self.elems_diags);
         diagnostics.append(&mut self.chk.diagnostics);
 
+        let nil_reads = self.evaluate_nil_reads();
+
         let substitutions = self.lattice.unknowns.take_subs();
 
         let mut cell_children = self.lattice.child_sites.clone();
@@ -879,6 +896,13 @@ impl Recorded {
             stored_ctor_parents: self.own.stored_ctor_parents,
             substitutions,
             row_reads: std::mem::take(&mut self.reads.row_reads),
+            nil_written_int: std::mem::take(&mut self.reads.nil_written_int),
+            nil_written_str: std::mem::take(&mut self.reads.nil_written_str),
+            nil_dyn_int: std::mem::take(&mut self.reads.nil_dyn_int),
+            nil_dyn_str: std::mem::take(&mut self.reads.nil_dyn_str),
+            nil_escaped: std::mem::take(&mut self.reads.nil_escaped),
+            nil_read_candidates: std::mem::take(&mut self.reads.nil_read_candidates),
+            nil_reads,
             cell_children,
             fn_scope_keys: self.fn_scope_keys,
             join_tags: self.join_tags,

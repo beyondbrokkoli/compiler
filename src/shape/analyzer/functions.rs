@@ -215,9 +215,16 @@ impl Analyzer {
                 )
             })
             .collect();
-        self.fn_captures.insert(fn_ptr, captures);
+        self.fn_captures.insert(fn_ptr, captures.clone());
         self.fn_capture_depths.insert(fn_ptr, capture_depths);
         self.fn_capture_gens.insert(fn_ptr, capture_gens);
+        if self.nil_gate() {
+            for n in &captures {
+                if let Ok((_, bind)) = self.resolve(n) {
+                    self.note_nil_escape(bind.aliases.iter().copied());
+                }
+            }
+        }
         self.fn_body_depths.insert(fn_ptr, self.walk.scopes.len());
         self.lattice.unknowns.ensure_fn_ret(fn_ptr);
         collect_body_sites(body, &self.lattice.sites, &mut self.fn_body_sites);

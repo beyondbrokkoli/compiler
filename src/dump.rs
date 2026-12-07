@@ -2,7 +2,7 @@ use crate::ast::{BinOp, CtorKey, Expr, NodeId, Stmt, UnOp};
 use crate::diag::Diagnostic;
 use crate::lexer;
 use crate::pipeline;
-use crate::shape::{BuiltinVerb, FfiVerb, ShapeFacts};
+use crate::shape::{BuiltinVerb, FfiVerb, NilKey, ShapeFacts};
 use crate::source::SourceFile;
 use crate::surface::Surface;
 use std::collections::BTreeMap;
@@ -333,6 +333,27 @@ pub fn render_shape(facts: &ShapeFacts, ast: &[Stmt]) -> String {
         emitf("row-reads:".into());
         for (base, (name, depth)) in &facts.row_reads {
             emitf(format!("  site {base} ({name}, pierce {depth})"));
+        }
+    }
+
+    if !facts.nil_reads.is_empty() {
+        emitf("nil-reads:".into());
+        for node in &facts.nil_reads {
+            let detail = facts
+                .nil_read_candidates
+                .get(node)
+                .map(|pairs| {
+                    pairs
+                        .iter()
+                        .map(|(site, key)| match key {
+                            NilKey::Int(slot) => format!("site {site} int {slot}"),
+                            NilKey::Str(name) => format!("site {site} str \"{name}\""),
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+                .unwrap_or_default();
+            emitf(format!("  absent @line {} -> {detail}", line_of(*node)));
         }
     }
 

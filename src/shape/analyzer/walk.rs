@@ -521,6 +521,14 @@ impl Analyzer {
                 let (vt, vsites, vlineage) = self.infer_expr(rec, value)?;
                 self.check_uses(rec, value)?;
 
+                // Card 13c: the store's key folds into the site's written
+                // set (or kills its lane), and a table-valued store is an
+                // escape for the stored row's own proofs.
+                self.note_nil_store(&obj_sites, key, &kty);
+                if matches!(vt, Tbl(_)) {
+                    self.note_nil_escape(vsites.iter().copied());
+                }
+
                 if matches!(vt, Pending)
                     && vsites.iter().all(|s| is_root(s) || is_ghost(s))
                     && self.walk.scopes.len() == 1
@@ -1002,6 +1010,11 @@ impl Analyzer {
                 if let Some(v) = value {
                     let (ty, mut aliases, lineage) = self.infer_expr(rec, v)?;
                     self.check_uses(rec, v)?;
+                    if matches!(ty, Tbl(_)) {
+                        // the returned table reaches the caller — every
+                        // absence proof on it dies (Card 13c)
+                        self.note_nil_escape(aliases.iter().copied());
+                    }
                     let frame = self.fn_walk.last().map(|(fp, ps)| (*fp, ps.clone()));
                     if let Some((fn_ptr, params)) = frame {
                         let reaches = self.return_reaches_param(v, &params);

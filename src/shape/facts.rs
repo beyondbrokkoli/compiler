@@ -155,6 +155,16 @@ pub enum KeyLane {
     Str,
 }
 
+/// The Absent fact's key identity (Card 13c, `--nil=minimal`): the int
+/// lane carries base-0 slot coordinates (`const_key_value`'s folding
+/// law), the str lane carries the key's content. The lanes are disjoint —
+/// a dynamic write in one never kills a proof in the other.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum NilKey {
+    Int(i64),
+    Str(String),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct InstanceId(pub u32);
 
@@ -235,6 +245,20 @@ pub struct ShapeFacts {
     pub builtin_verbs: BTreeMap<NodeId, BuiltinVerb>,
     pub ffi_mints: BTreeMap<NodeId, FfiMint>,
     pub instances: BTreeMap<InstanceId, InstanceInfo>,
+    // --nil=minimal: the Absent fact (Card 13c). Recorded only under the
+    // flag; consumed by 13d. written/dyn/escaped are per allocation site,
+    // statement-order unions converged by the walk's fixpoint (sticky
+    // kills: a store anywhere kills a same-key proof everywhere). The
+    // int lane holds base-0 slots, the str lane key contents; the lanes
+    // are disjoint. nil_reads is evaluated after convergence: every
+    // candidate site of the read must still prove the key absent.
+    pub nil_written_int: BTreeMap<usize, BTreeSet<i64>>,
+    pub nil_written_str: BTreeMap<usize, BTreeSet<String>>,
+    pub nil_dyn_int: BTreeSet<usize>,
+    pub nil_dyn_str: BTreeSet<usize>,
+    pub nil_escaped: BTreeSet<usize>,
+    pub nil_read_candidates: BTreeMap<NodeId, BTreeSet<(usize, NilKey)>>,
+    pub nil_reads: BTreeSet<NodeId>,
     pub ctor_lines: Vec<usize>,
     pub adopt_lines: BTreeMap<String, usize>,
     pub diagnostics: Vec<Diagnostic>,
