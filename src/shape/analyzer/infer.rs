@@ -264,6 +264,18 @@ impl Analyzer {
                     self.note_nil_escape(asites.iter().copied());
                 }
                 if let Some(&site) = self.lattice.sites.get(&call_id) {
+                    // Card 13d polish (the Gemini pass, 12-07): the mint
+                    // zero-initializes its memory — C semantics — so every
+                    // cell holds a zero from birth and none is ever
+                    // absent. The Absent fact must never ride a mint site:
+                    // `local t = ffi.new("int[8]")` leaves slot 2 unwritten
+                    // and unescaped, which would prove absence over a cell
+                    // that holds 0 (print would say nil, the fold would
+                    // answer false about a zero). The mint escapes here, at
+                    // the only place the walk mints one — every other
+                    // escape surface already covers the table-shaped
+                    // allocations.
+                    self.note_nil_escape([site]);
                     let ty = match self.lattice.site_elem[site].clone() {
                         Pending => Pending,
                         e => Tbl(Box::new(e)),
@@ -426,7 +438,31 @@ impl Analyzer {
                 None => None,
             }
         };
+        // Card 13d polish (the Gemini pass, 12-07): two exclusions keep
+        // the fact's universe equal to its consume. (1) The base must be
+        // a name. The grammar lets any postfix expression index — the
+        // parser's primary accepts a table constructor, so
+        // `({ side() })[2]` parses and carries a real site — and a
+        // non-name base lowers with effects the Absent consume would
+        // drop: the lowerer's early return mints load_any_nil without
+        // touching obj, and the constructor's entries (side()'s call)
+        // would never run. A name lowers as a register read,
+        // effect-free; every other Tbl-typed base either carries no
+        // resolvable sites (a call's return escapes them at the return,
+        // a stored table escapes at the store, a row fails the Tbl
+        // filter below) or is the constructor itself, so the exclusion
+        // costs no proof the walk could actually make. (2) Only bracket
+        // reads record. A dot read has no consume — the checker's Field
+        // arm types the elem face and the lowerer's Field arm does the
+        // normal table_get — so a dot candidate would ride nil_reads
+        // into the eq fold while its value renders the elem's zero: the
+        // fold would answer nil-logic about a zero-rendered cell. The
+        // bracket arm owns the consume, so the bracket reads own the
+        // candidates. Widening either exclusion means widening the
+        // consume with it.
         if self.nil_gate()
+            && field.is_none()
+            && matches!(obj, Expr::Identifier { .. })
             && let Some(k) = &const_key
         {
             self.note_nil_read(expr.id(), &sites, k);

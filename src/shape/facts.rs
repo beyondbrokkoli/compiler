@@ -254,13 +254,16 @@ pub struct ShapeFacts {
     // candidate site of the read must still prove the key absent.
     // KEYING INVARIANT (the Gemini pass, 12-07): nil_reads is keyed by
     // NodeId alone, which is sound ONLY because call-arg escape kills
-    // every table passed into a function — a callee's reads therefore
-    // never carry a resolvable site and cannot prove absence. Any future
-    // optimization that relaxes call-arg escape (interprocedural
-    // may-write precision) must rekey nil_reads to (InstanceId, NodeId)
-    // at the same time — instance collision is otherwise unsound
-    // (the same callee node reads Present under one argument and Absent
-    // under another).
+    // every table passed into a function — a callee's reads through its
+    // parameters therefore never carry a resolvable site and cannot
+    // prove absence. (A callee-LOCAL table is a different surface: its
+    // site is body-local, resolvable, and can prove absence — that
+    // surface is why the eq_folds note below carries a second guard.)
+    // Any future optimization that relaxes call-arg escape
+    // (interprocedural may-write precision) must rekey nil_reads to
+    // (InstanceId, NodeId) at the same time — instance collision is
+    // otherwise unsound (the same callee node reads Present under one
+    // argument and Absent under another).
     pub nil_written_int: BTreeMap<usize, BTreeSet<i64>>,
     pub nil_written_str: BTreeMap<usize, BTreeSet<String>>,
     pub nil_dyn_int: BTreeSet<usize>,
@@ -273,13 +276,20 @@ pub struct ShapeFacts {
     // operand is a proven-absent read and the other is a pinned scalar
     // (or another proven-absent read). The lowerer lowers both operands
     // (side effects ride source order) and then emits the constant
-    // instead of a comparison. KEYING NOTE, riding the nil_reads
-    // invariant above: eq_folds is keyed by NodeId alone for 13d, sound
-    // for the same reason — a fold needs an operand in nil_reads, and
-    // callee-body reads never prove absence (call-arg escape), so a
-    // fold node is always checked exactly once. Any rekeying of
-    // nil_reads to (InstanceId, NodeId) must rekey this map at the same
-    // time.
+    // instead of a comparison. KEYING NOTE (the Gemini pass, 12-07, the
+    // empirically verified shape): eq_folds is keyed by NodeId alone
+    // for 13d. A callee-local table CAN enter nil_reads and fire a fold
+    // inside a function body — `local function f(x) local t = {10}
+    // return t[2] == x end` proves slot 2 absent on a body-local site,
+    // and the fold fires there. NodeId-only keying is sound today
+    // because CALLS ARE MONOMORPHIC: calling that f with f(0) and then
+    // f(u[2]) refuses (the param cannot be Int for one call and Any for
+    // another), so every call site resolves the same operand types and
+    // every instance rules the fold the same way — the NodeId-keyed
+    // entry is one ruling, never a union of disagreeing ones. Any
+    // future card that relaxes monomorphic calls, or call-arg escape,
+    // must rekey eq_folds AND nil_reads to (InstanceId, NodeId) at the
+    // same time.
     pub eq_folds: BTreeMap<NodeId, bool>,
     pub ctor_lines: Vec<usize>,
     pub adopt_lines: BTreeMap<String, usize>,
