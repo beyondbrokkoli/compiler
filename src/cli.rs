@@ -2,7 +2,7 @@ use crate::surface::{Flag, Surface};
 use std::path::PathBuf;
 
 pub const HELP: &str = "\
-Usage: alm [--compat=alm|lua5.4|luajit] [--len=reserve|run] [--index-base=0|1] [--for-limit=exclusive|inclusive] [--div=const|runtime] [--floor-div=allow|refuse] [--nil=zero|minimal] [--module-root=DIR] [--exe|--lib] [-o <path>] [mode] <file.lua> [args...]
+Usage: alm [--compat=alm|lua5.4|luajit] [--len=reserve|run] [--index-base=0|1] [--for-limit=exclusive|inclusive] [--div=const|runtime] [--floor-div=allow|refuse] [--nil=zero|minimal] [--dynamic=any|minimal] [--module-root=DIR] [--exe|--lib] [-o <path>] [mode] <file.lua> [args...]
 
 Modes:
   (none)          check the whole compile: the front end, the require
@@ -51,7 +51,19 @@ proof needs a pure base — a name read like t[2]; an inline
 constructor base or a dot read never carries the fact, and an
 ffi.new mint never does (its memory is zero-filled, never absent).
 The compat presets imply --nil=zero; an explicit --nil=minimal beside
-one refuses.";
+one refuses.
+
+--dynamic sets the adopt-flip law. --dynamic=any (the default) lets a
+table's cells widen to the dynamic Any value when a store or a
+constructor mixes scalar kinds or adopts an Any value.
+--dynamic=minimal refuses every such implicit widening at compile
+time, naming the line and the kinds that met ('mixes Integer and
+Float — pass --dynamic=any'); a cell that adopts an Any value without
+a scalar mix refuses as 'adopts a dynamic Any value — pass
+--dynamic=any'. A site that later escalates to a Conflict reports the
+Conflict, not the dynamic tax, and the boundary 'arg' table stays Any
+on every surface. The compat presets imply --dynamic=any; an explicit
+--dynamic=minimal beside one refuses.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DumpKind {

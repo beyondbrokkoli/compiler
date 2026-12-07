@@ -6,6 +6,7 @@ pub struct Surface {
     pub(crate) floor_div_refused: bool,
     pub(crate) div_mode: DivMode,
     pub(crate) nil_mode: NilMode,
+    pub(crate) dynamic_mode: DynamicMode,
 }
 
 impl Surface {
@@ -32,6 +33,10 @@ impl Surface {
     pub fn nil_mode(&self) -> NilMode {
         self.nil_mode
     }
+
+    pub fn dynamic_mode(&self) -> DynamicMode {
+        self.dynamic_mode
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -55,6 +60,13 @@ pub enum NilMode {
     Minimal,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DynamicMode {
+    #[default]
+    Any,
+    Minimal,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Flag {
     IndexBase(i64),
@@ -63,6 +75,7 @@ pub enum Flag {
     FloorDiv(bool),
     DivMode(DivMode),
     NilMode(NilMode),
+    DynamicMode(DynamicMode),
 }
 
 impl Flag {
@@ -123,6 +136,16 @@ impl Flag {
                      nil for reads the compiler proves absent)"
                 )),
             }
+        } else if let Some(raw) = word.strip_prefix("--dynamic=") {
+            match raw {
+                "any" => Ok(Flag::DynamicMode(DynamicMode::Any)),
+                "minimal" => Ok(Flag::DynamicMode(DynamicMode::Minimal)),
+                _ => Err(format!(
+                    "alm compiler error: --dynamic must be 'any' or 'minimal', got '{raw}' \
+                     (any is the standing dynamic surface; minimal refuses every implicit \
+                      widening to Any at the adopt-flip)"
+                )),
+            }
         } else {
             Err(format!(
                 "alm compiler error: Unknown flag '{word}'. Flags must come before the source file."
@@ -138,6 +161,7 @@ impl Flag {
             Flag::FloorDiv(refuse) => surface.floor_div_refused = refuse,
             Flag::DivMode(mode) => surface.div_mode = mode,
             Flag::NilMode(mode) => surface.nil_mode = mode,
+            Flag::DynamicMode(mode) => surface.dynamic_mode = mode,
         }
     }
 }

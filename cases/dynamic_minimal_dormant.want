@@ -1,0 +1,12 @@
+# Card 14: the flag skeleton's receipt on flip-free ground. Every lane
+# here — default, --dynamic=minimal, and the combined
+# --nil=minimal --dynamic=minimal — compiles, runs, and agrees with the
+# Luas byte for byte: the refusal seam is silent when no adopt-flip
+# exists, and the nil flag costs nothing on a program it cannot prove
+# absent reads in.
+alm: accept
+exe: agree
+pair: agree
+lua54: out /9/
+luajit: out /9/
+lanes: --dynamic=minimal, --nil=minimal --dynamic=minimal

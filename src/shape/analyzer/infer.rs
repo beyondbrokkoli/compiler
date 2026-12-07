@@ -759,8 +759,8 @@ impl Analyzer {
                                     self.walk.changed = true;
                                 }
                             } else {
-                                if matches!(joined, Any) && !matches!(expected, Any) {
-                                    self.note_adopt(id, self.ctor_lines[id]);
+                                if let Some(kind) = first_any_flip(expected, &t) {
+                                    self.note_adopt(id, self.ctor_lines[id], kind);
                                 }
                                 if joined != *expected {
                                     first_elem_ty = Some(joined);
@@ -789,7 +789,7 @@ impl Analyzer {
                             && !self.fn_body_sites.contains(&s)
                             && !self.fn_param_sites.contains(&s)
                         {
-                            self.note_adopt(s, self.ctor_lines[id]);
+                            self.note_adopt(s, self.ctor_lines[id], AdoptKind::Propagate);
                             self.decide(rec, s, inner);
                         }
                     }

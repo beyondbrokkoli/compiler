@@ -1,14 +1,17 @@
 use super::*;
 impl Analyzer {
-    pub(super) fn note_adopt(&mut self, site: usize, line: usize) {
+    pub(super) fn note_adopt(&mut self, site: usize, line: usize, kind: AdoptKind) {
+        let witness = AdoptWitness { line, kind };
         match self.lattice.adopt_witness.entry(site) {
             std::collections::btree_map::Entry::Occupied(mut e) => {
-                if line < *e.get() {
-                    e.insert(line);
+                let candidate = (witness.line, adopt_kind_rank(&witness.kind));
+                let held = (e.get().line, adopt_kind_rank(&e.get().kind));
+                if candidate < held {
+                    e.insert(witness);
                 }
             }
             std::collections::btree_map::Entry::Vacant(e) => {
-                e.insert(line);
+                e.insert(witness);
             }
         }
     }
@@ -21,11 +24,10 @@ impl Analyzer {
         line: Option<usize>,
     ) {
         let cur = self.lattice.site_elem[site].clone();
-        if !matches!(cur, Any)
-            && matches!(join_ty(&cur, vt), Any)
+        if let Some(kind) = first_any_flip(&cur, vt)
             && let Some(l) = line
         {
-            self.note_adopt(site, l);
+            self.note_adopt(site, l, kind);
         }
     }
 

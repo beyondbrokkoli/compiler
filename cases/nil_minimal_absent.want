@@ -6,10 +6,14 @@
 # --nil=minimal with the base-1 shift proving t[3] absent on the same
 # slot) must agree with the Luas outright: a flag lane takes no pardon,
 # so any wrong byte there is a red split:? — the agreement is the gate.
+# Card 14: the combined --nil=minimal --dynamic=minimal lane runs too —
+# a proven-absent read never touches the adopt-witness map, so the
+# zero-tax composition passes both minimal flags together and agrees
+# with the Luas outright (the D-item's composition, measured).
 alm: accept
 exe: out /0/
 split: zero-render-absent
 pair: agree
 lua54: out /nil/
 luajit: out /nil/
-lanes: --nil=minimal, --nil=minimal --index-base=1
+lanes: --nil=minimal, --nil=minimal --index-base=1, --nil=minimal --dynamic=minimal

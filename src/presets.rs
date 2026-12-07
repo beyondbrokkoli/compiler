@@ -1,4 +1,4 @@
-use crate::surface::{DivMode, Flag, LenMode, NilMode};
+use crate::surface::{DivMode, DynamicMode, Flag, LenMode, NilMode};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Preset {
@@ -37,6 +37,7 @@ impl Preset {
                 Flag::FloorDiv(false),
                 Flag::DivMode(DivMode::Const),
                 Flag::NilMode(NilMode::Zero),
+                Flag::DynamicMode(DynamicMode::Any),
             ],
             Preset::Lua54 => &[
                 Flag::IndexBase(1),
@@ -45,6 +46,7 @@ impl Preset {
                 Flag::FloorDiv(false),
                 Flag::DivMode(DivMode::Runtime),
                 Flag::NilMode(NilMode::Zero),
+                Flag::DynamicMode(DynamicMode::Any),
             ],
             Preset::Luajit => &[
                 Flag::IndexBase(1),
@@ -53,6 +55,7 @@ impl Preset {
                 Flag::FloorDiv(true),
                 Flag::DivMode(DivMode::Runtime),
                 Flag::NilMode(NilMode::Zero),
+                Flag::DynamicMode(DynamicMode::Any),
             ],
         }
     }
@@ -66,6 +69,7 @@ pub fn family(flag: &Flag) -> usize {
         Flag::FloorDiv(_) => 3,
         Flag::DivMode(_) => 4,
         Flag::NilMode(_) => 5,
+        Flag::DynamicMode(_) => 6,
     }
 }
 
@@ -82,11 +86,13 @@ pub fn word(flag: &Flag) -> String {
         Flag::DivMode(DivMode::Runtime) => "--div=runtime".to_string(),
         Flag::NilMode(NilMode::Zero) => "--nil=zero".to_string(),
         Flag::NilMode(NilMode::Minimal) => "--nil=minimal".to_string(),
+        Flag::DynamicMode(DynamicMode::Any) => "--dynamic=any".to_string(),
+        Flag::DynamicMode(DynamicMode::Minimal) => "--dynamic=minimal".to_string(),
     }
 }
 
 /// the flag families the surface carries; PresetState indexes by them
-pub const FAMILY_COUNT: usize = 6;
+pub const FAMILY_COUNT: usize = 7;
 
 #[derive(Default)]
 pub struct PresetState {

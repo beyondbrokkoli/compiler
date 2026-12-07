@@ -9,9 +9,12 @@ use super::core::{
 use super::facts;
 use super::facts::{FastStoreElig, KeyShape, ReservePlan, ShapeFacts};
 use super::helpers::{const_key_value, extract_guard, guard_key_shape};
-use super::ty::{Ty, arith_ty, contains_any, decided, join_ty, pinned_scalar, value_kind};
+use super::ty::{
+    AdoptKind, AdoptWitness, Ty, adopt_kind_rank, arith_ty, contains_any, decided, first_any_flip,
+    join_ty, pinned_scalar, value_kind,
+};
 pub(super) use crate::diag::Diagnostic;
-use crate::surface::Surface;
+use crate::surface::{DynamicMode, Surface};
 use Ty::{Any, Async, Bool, Conflict, Ffi, FfiLib, Flt, Int, Pending, Str, Tbl};
 
 mod checker;
@@ -189,7 +192,7 @@ struct LatticeState {
     housed_ghosts: BTreeSet<usize>,
     claimed_ghosts: BTreeSet<usize>,
     detached_ghosts: BTreeSet<usize>,
-    adopt_witness: BTreeMap<usize, usize>,
+    adopt_witness: BTreeMap<usize, AdoptWitness>,
     unknowns: constraints::UnknownStore,
 }
 
@@ -422,6 +425,21 @@ struct Ledger {
     conflict_reported: BTreeSet<usize>,
 }
 
+/// The deterministic Card 14 refusal pick: the minimum witness by
+/// (line, kind rank, site) over sites whose converged element still
+/// carries `Any` — a site that escalated to `Conflict` reports the
+/// `Conflict` instead.
+fn min_adopt_witness(
+    witness: &BTreeMap<usize, AdoptWitness>,
+    elems: &[Ty],
+) -> Option<(usize, AdoptWitness)> {
+    witness
+        .iter()
+        .filter(|(site, _)| contains_any(&elems[**site]))
+        .min_by_key(|(site, w)| (w.line, adopt_kind_rank(&w.kind), **site))
+        .map(|(site, w)| (*site, w.clone()))
+}
+
 pub fn analyze(ctx: &AnalysisContext<'_>, walk_pins: bool, surface: &Surface) -> ShapeFacts {
     let n = ctx.sites.len();
     let mut a = Analyzer {
@@ -588,8 +606,8 @@ pub fn analyze(ctx: &AnalysisContext<'_>, walk_pins: bool, surface: &Surface) ->
             for (name, bind) in scope {
                 let mut best: Option<usize> = None;
                 for s in bind.shape.aliases.iter() {
-                    if let Some(&l) = a.lattice.adopt_witness.get(s) {
-                        best = Some(best.map_or(l, |b: usize| b.min(l)));
+                    if let Some(w) = a.lattice.adopt_witness.get(s) {
+                        best = Some(best.map_or(w.line, |b: usize| b.min(w.line)));
                     }
                 }
                 if let Some(l) = best {
@@ -603,11 +621,34 @@ pub fn analyze(ctx: &AnalysisContext<'_>, walk_pins: bool, surface: &Surface) ->
     a.ledger.diagnostics.clear();
     let (static_elems, elems_diags) = a.compute_static_elems(n);
 
-    let rec: Gate = Some(Recording { _priv: () });
-    a.walk.scopes = vec![boundary_root_scope()];
-    a.pin_derived_exprs.clear();
-    a.pin_justified_names.clear();
-    omni::begin_pass(0, "interleave");
+    // Card 14 (--dynamic=minimal): the zero-exception law — every
+    // implicit widening to Ty::Any at the adopt-flip refuses. Keyed on
+    // the witness map itself: adopt_lines only scans top-level
+    // surviving bindings, so block-local, fn-local, loop-local, and
+    // anonymous-ctor flips would slip past it. Sites that escalated to
+    // Conflict are excluded — the Conflict error is the report — and
+    // harder elems_diags take precedence. Firing skips the recorded
+    // pass and the checker: the refusal is the whole report.
+    let mut dynamic_refused = false;
+    if a.surface.dynamic_mode() == DynamicMode::Minimal
+        && elems_diags.is_empty()
+        && let Some((site, witness)) =
+            min_adopt_witness(&a.lattice.adopt_witness, &a.lattice.site_elem)
+    {
+        dynamic_refused = true;
+        let text = match &witness.kind {
+            AdoptKind::Mix(x, y) => format!(
+                "mixes {} and {} — pass --dynamic=any",
+                checker::type_name(x),
+                checker::type_name(y)
+            ),
+            AdoptKind::Propagate => "adopts a dynamic Any value — pass --dynamic=any".to_string(),
+        };
+        crate::alm_dbgln!("[dynamic-minimal] site {site}: {text}");
+        a.ledger
+            .diagnostics
+            .push(Diagnostic::ty(text).with_site(Some(witness.line)));
+    }
 
     let mut chk = checker::Checker::new(checker::CheckCtx {
         index_base: a.surface.index_base(),
@@ -621,60 +662,66 @@ pub fn analyze(ctx: &AnalysisContext<'_>, walk_pins: bool, surface: &Surface) ->
         fn_capture_depths: a.fn_capture_depths.clone(),
         fn_capture_gens: a.fn_capture_gens.clone(),
     });
-    let mut checker_ran = elems_diags.is_empty();
+    let mut checker_ran = elems_diags.is_empty() && !dynamic_refused;
     let mut last_post: Option<Vec<Scope>> = None;
-    let mut walk_completed = true;
-    for stmt in ctx.ast {
-        if let Some(post) = &last_post {
-            debug_assert_eq!(
-                a.walk.scopes, *post,
-                "the interleaving broke: the walk moved between the checker's snapshots"
-            );
+    let mut walk_completed = !dynamic_refused;
+    if !dynamic_refused {
+        let rec: Gate = Some(Recording { _priv: () });
+        a.walk.scopes = vec![boundary_root_scope()];
+        a.pin_derived_exprs.clear();
+        a.pin_justified_names.clear();
+        omni::begin_pass(0, "interleave");
+        for stmt in ctx.ast {
+            if let Some(post) = &last_post {
+                debug_assert_eq!(
+                    a.walk.scopes, *post,
+                    "the interleaving broke: the walk moved between the checker's snapshots"
+                );
+            }
+            chk.snapshot_pre(&a.walk, &a.holds.moved_severed);
+            if let Err(err) = a.walk_stmt(rec, stmt) {
+                a.ledger
+                    .diagnostics
+                    .push(err.0.with_site(Some(stmt.loc().line as usize)));
+                checker_ran = false;
+                walk_completed = false;
+                break;
+            }
+            chk.snapshot_post(&a.walk, &a.holds.moved_severed);
+            last_post = Some(a.walk.scopes.clone());
+            if checker_ran && let Err(msg) = chk.check_stmt(&mut a.lattice.unknowns, stmt) {
+                a.ledger
+                    .diagnostics
+                    .push(msg.with_site(Some(stmt.loc().line as usize)));
+                walk_completed = false;
+                break;
+            }
         }
-        chk.snapshot_pre(&a.walk, &a.holds.moved_severed);
-        if let Err(err) = a.walk_stmt(rec, stmt) {
-            a.ledger
-                .diagnostics
-                .push(err.0.with_site(Some(stmt.loc().line as usize)));
-            checker_ran = false;
-            walk_completed = false;
-            break;
+        if walk_completed {
+            #[cfg(debug_assertions)]
+            if let Err(diff) =
+                recorded_reproduces_fixpoint(&a.walk.scopes, &prev_end, &a.pin_justified_names)
+            {
+                panic!(
+                    "the recorded pass diverged from the fixpoint's converged end state \
+                     beyond the chartered pin refinements: {diff}"
+                );
+            }
         }
-        chk.snapshot_post(&a.walk, &a.holds.moved_severed);
-        last_post = Some(a.walk.scopes.clone());
-        if checker_ran && let Err(msg) = chk.check_stmt(&mut a.lattice.unknowns, stmt) {
-            a.ledger
-                .diagnostics
-                .push(msg.with_site(Some(stmt.loc().line as usize)));
-            walk_completed = false;
-            break;
+        if checker_ran {
+            chk.finish(&mut a.lattice.unknowns);
         }
-    }
-    if walk_completed {
-        #[cfg(debug_assertions)]
-        if let Err(diff) =
-            recorded_reproduces_fixpoint(&a.walk.scopes, &prev_end, &a.pin_justified_names)
-        {
-            panic!(
-                "the recorded pass diverged from the fixpoint's converged end state \
-                 beyond the chartered pin refinements: {diff}"
-            );
+        if let Err(err) = a.decide_root_exit(rec) {
+            a.ledger.diagnostics.push(err.0);
         }
+        a.plan_stmt_temp_frees(ctx.ast);
+        a.mint_fast_lane(ctx.ast);
     }
     debug_assert!(
         a.lattice.row_ghost_next <= a.lattice.unknowns.next_id() + 1,
         "id-space exhausted: row ghosts crossed the unknown-node minter"
     );
-    if checker_ran {
-        chk.finish(&mut a.lattice.unknowns);
-    }
     let chk_facts = chk.into_facts();
-
-    if let Err(err) = a.decide_root_exit(rec) {
-        a.ledger.diagnostics.push(err.0);
-    }
-    a.plan_stmt_temp_frees(ctx.ast);
-    a.mint_fast_lane(ctx.ast);
     omni::finish();
 
     let mut facts = a
