@@ -21,13 +21,15 @@
 -- too: an aborting case cannot be green, and --freeze dies on it
 -- instead of pinning the crash. A refusal pattern may not be empty:
 -- it would match anything. And the tree is guarded against the binary
--- it runs: with no ALM_BIN set, a source of the binary (src/,
--- crates/alm-abi, crates/alm-driver, the manifests) newer than the
--- binary, or a file under crates/alm-rt newer than
--- target/release/libalm_rt.a, is a config error naming
--- cargo build --release --workspace. The binary it runs is
--- target/release/alm, the end product — the debug build is never
--- taken silently; ALM_BIN names whatever else grades.
+-- it runs: a source of the resolved binary (src/,
+-- crates/alm-abi, crates/alm-driver, the manifests) newer than that
+-- binary, or a file under crates/alm-rt newer than the runtime the
+-- binary links, is a config error naming that channel's build. The
+-- channel is the release one — target/release/alm, the end product —
+-- unless ALM_BIN names a binary under target/<profile>/, which grades
+-- with that profile's runtime and is guarded like the release one; a
+-- binary outside target/ is foreign, and whoever names it owns its
+-- freshness.
 --
 -- Shift routing: cases are canonical base-0 programs — the default
 -- lane and every lane without --index-base=1 run the file verbatim.
@@ -91,14 +93,21 @@ do
   if not ROOT or ROOT == "" then die("cannot resolve the repo root from " .. script_dir) end
 end
 
--- the binary the gate grades: target/release/alm — the end product.
--- No fall-back: a resolver that quietly took target/debug/alm would
--- grade a build no message on this rig names, and the stale guard
--- below would measure its freshness against the wrong binary.
--- ALM_BIN names another binary and owns it — its existence here, its
--- freshness in the guard.
+-- the channel the gate grades. With no ALM_BIN set: the release
+-- channel — target/release/alm, the end product; the debug build is
+-- never taken silently. ALM_BIN names a binary and with it a channel:
+-- a relative name resolves against the repo root (the root is where
+-- every exec runs), and a binary under target/<profile>/ is this
+-- tree's build of that profile — its runtime rides the same directory
+-- (ALM_TARGET_DIR is compiled into the driver per profile, measured:
+-- the debug driver links target/debug/libalm_rt.a, the release driver
+-- the release one), and the guard below guards the whole channel. A
+-- binary outside target/ is foreign: whoever names it owns its
+-- freshness. An empty ALM_BIN is no name.
 local NAMED = os.getenv("ALM_BIN")
-local ALM = NAMED or ROOT .. "/target/release/alm"
+if NAMED == "" then NAMED = nil end
+local ALM = NAMED and (NAMED:sub(1, 1) == "/" and NAMED or ROOT .. "/" .. NAMED)
+  or ROOT .. "/target/release/alm"
 do
   local f = io.open(ALM, "r")
   if not f then
@@ -107,6 +116,8 @@ do
   end
   f:close()
 end
+-- this tree's profile for the named binary, or nil for a foreign one
+local PROFILE = ALM:sub(#ROOT + 2):match("^target/([^/]+)/alm$")
 
 local LUA54 = os.getenv("LUA54") or "lua5.4"
 local LUAJIT = os.getenv("LUAJIT") or "luajit"
@@ -956,21 +967,33 @@ end
 HAVE54 = installed(LUA54)
 HAVEJIT = installed(LUAJIT)
 
--- Card 1b: the stale-build guard. The rig grades the binary it
--- resolved (target/release/alm, or the one ALM_BIN names); a tree
--- newer than that binary means the gate would grade a
--- build that is not this tree (STATUS 5.2 — a bare cargo build or
--- check touches neither the binary nor the runtime, and the gate runs
--- the stale ones green). Two faces, because the linking splits them:
--- target/release/alm is crates/alm-driver's bin over the alm library
--- and alm-abi, and it never embeds the runtime — libalm_rt.a is
--- linked by path at every --exe — so a runtime-only change rebuilds
--- the .a without relinking the binary (measured: cargo recompiled
--- alm-rt and left the binary's mtime alone). The binary's own sources
--- are guarded against the binary; crates/alm-rt is guarded against
--- libalm_rt.a. ALM_BIN opts out: whoever names the binary owns its
--- freshness. --list skips the guard: it runs nothing.
-if not os.getenv("ALM_BIN") then
+-- Card 1b, the channel law: the guard guards whatever the gate will
+-- grade. A tree newer than the resolved binary, or newer than the
+-- runtime that binary links, means the gate would grade a build that
+-- is not this tree (STATUS 5.2 — a bare cargo build or check touches
+-- neither the binary nor the runtime, and the gate runs the stale
+-- ones green). Two faces, because the linking splits them: the binary
+-- is crates/alm-driver's bin over the alm library and alm-abi, and it
+-- never embeds the runtime — libalm_rt.a is linked by path at every
+-- --exe, from the binary's own profile directory (ALM_TARGET_DIR is
+-- compiled in per profile — measured: the debug driver bakes
+-- target/debug, the release driver target/release), so a runtime-only
+-- change rebuilds the .a without relinking the binary (measured:
+-- cargo recompiled alm-rt and left the binary's mtime alone). The
+-- binary's own sources are guarded against the resolved binary;
+-- crates/alm-rt is guarded against that profile's libalm_rt.a —
+-- libalm_async.so rides the same directory and the same build. The
+-- guarded channel is the release one by default, or the profile
+-- ALM_BIN names: a stale named build is the same violation, so the
+-- §6 opt-out shrinks to what it always meant — a binary outside
+-- target/ is foreign, and whoever names it owns its freshness.
+-- (ALM_RUNTIME_DIR, the driver's own runtime override, is such a
+-- naming too and stays the namer's.) --list skips the guard: it runs
+-- nothing.
+if PROFILE then
+  local recipe = PROFILE == "release" and "cargo build --release --workspace"
+    or PROFILE == "debug" and "cargo build --workspace"
+    or "cargo build --profile " .. PROFILE .. " --workspace"
   local function newer_than(paths, expr)
     local f = io.popen("cd " .. shq(ROOT) .. " && find " .. paths .. " " .. expr
       .. " -print 2>/dev/null")
@@ -983,10 +1006,11 @@ if not os.getenv("ALM_BIN") then
   end
   local bin_stale = newer_than("src crates/alm-driver crates/alm-abi Cargo.toml Cargo.lock",
     "\\( -name '*.rs' -o -name 'Cargo.toml' -o -name 'Cargo.lock' \\) -newer " .. shq(ALM))
-  local rtlib = ROOT .. "/target/release/libalm_rt.a"
+  local rtlib = ROOT .. "/target/" .. PROFILE .. "/libalm_rt.a"
   local rtf = io.open(rtlib, "r")
   if not rtf then
-    die("no target/release/libalm_rt.a — run cargo build --release --workspace, or set ALM_BIN")
+    die("no target/" .. PROFILE .. "/libalm_rt.a — run " .. recipe
+      .. (NAMED and "" or ", or set ALM_BIN"))
   end
   rtf:close()
   local rt_stale = newer_than("crates/alm-rt", "-type f -newer " .. shq(rtlib))
@@ -1001,13 +1025,13 @@ if not os.getenv("ALM_BIN") then
     msgs[#msgs + 1] = "the tree is newer than " .. ALM .. " — " .. summarize(bin_stale)
   end
   if #rt_stale > 0 then
-    msgs[#msgs + 1] = "crates/alm-rt is newer than target/release/libalm_rt.a — "
+    msgs[#msgs + 1] = "crates/alm-rt is newer than target/" .. PROFILE .. "/libalm_rt.a — "
       .. summarize(rt_stale)
   end
   if #msgs > 0 then
     die(table.concat(msgs, "\n")
-      .. "\nthe gate would grade a build that is not this tree — run: "
-      .. "cargo build --release --workspace (or set ALM_BIN)")
+      .. "\nthe gate would grade a build that is not this tree — run: " .. recipe
+      .. (NAMED and "" or " (or set ALM_BIN)"))
   end
 end
 
