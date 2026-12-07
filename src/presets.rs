@@ -85,11 +85,14 @@ pub fn word(flag: &Flag) -> String {
     }
 }
 
+/// the flag families the surface carries; PresetState indexes by them
+pub const FAMILY_COUNT: usize = 6;
+
 #[derive(Default)]
 pub struct PresetState {
-    compat: [Option<Flag>; 6],
-    compat_name: [Option<&'static str>; 6],
-    explicit: [Option<Flag>; 6],
+    compat: [Option<Flag>; FAMILY_COUNT],
+    compat_name: [Option<&'static str>; FAMILY_COUNT],
+    explicit: [Option<Flag>; FAMILY_COUNT],
 }
 
 impl PresetState {
