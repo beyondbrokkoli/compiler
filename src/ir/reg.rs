@@ -158,17 +158,16 @@ impl Repr for Byte {
 
 impl Repr for Any {
     fn llvm() -> &'static str {
-        "i128"
+        // NaN64: the cell is one 64-bit word — the tagged value itself,
+        // not a 16-byte tag/payload pair.
+        "i64"
     }
     fn esize() -> u32 {
-        16
+        8
     }
     const REG_FACE: bool = true;
     fn emit_move(target: &Reg<Self>, source: &Reg<Self>, code: &mut String) {
-        code.push_str(&format!(
-            "  %v{} = add i128 %v{}, 0\n",
-            target.id, source.id
-        ));
+        code.push_str(&format!("  %v{} = add i64 %v{}, 0\n", target.id, source.id));
     }
     fn any(reg: Reg<Self>) -> AnyReg {
         AnyReg::Any(reg)

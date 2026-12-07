@@ -32,7 +32,7 @@ pub struct AlmTable {
     pub elem_kind: u8,
     pub len_policy: LenPolicy,
     pub detached: u8,
-    pub sparse_map: *mut HashMap<i64, u128>,
+    pub sparse_map: *mut HashMap<i64, u64>,
     pub border: i64,
 }
 
@@ -67,12 +67,12 @@ const _: () = {
 };
 
 impl AlmTable {
-    pub fn sparse_entries(&self) -> Option<&HashMap<i64, u128>> {
+    pub fn sparse_entries(&self) -> Option<&HashMap<i64, u64>> {
         debug_assert!(matches!(self.mode, TableMode::Sparse));
         unsafe { self.sparse_map.as_ref() }
     }
 
-    pub fn sparse_entries_mut(&mut self) -> &mut HashMap<i64, u128> {
+    pub fn sparse_entries_mut(&mut self) -> &mut HashMap<i64, u64> {
         debug_assert!(matches!(self.mode, TableMode::Sparse));
         unsafe {
             self.sparse_map
@@ -81,25 +81,25 @@ impl AlmTable {
         }
     }
 
-    pub fn dense_overflow(&self) -> Option<&HashMap<i64, u128>> {
+    pub fn dense_overflow(&self) -> Option<&HashMap<i64, u64>> {
         debug_assert!(matches!(self.mode, TableMode::Dense));
         unsafe { self.sparse_map.as_ref() }
     }
 
-    pub fn dense_overflow_mut(&mut self) -> &mut HashMap<i64, u128> {
+    pub fn dense_overflow_mut(&mut self) -> &mut HashMap<i64, u64> {
         debug_assert!(matches!(self.mode, TableMode::Dense));
         self.lazy_map()
     }
 
-    pub fn string_keys(&self) -> Option<&HashMap<i64, u128>> {
+    pub fn string_keys(&self) -> Option<&HashMap<i64, u64>> {
         unsafe { self.sparse_map.as_ref() }
     }
 
-    pub fn string_keys_mut(&mut self) -> &mut HashMap<i64, u128> {
+    pub fn string_keys_mut(&mut self) -> &mut HashMap<i64, u64> {
         self.lazy_map()
     }
 
-    fn lazy_map(&mut self) -> &mut HashMap<i64, u128> {
+    fn lazy_map(&mut self) -> &mut HashMap<i64, u64> {
         if self.sparse_map.is_null() {
             self.sparse_map = Box::into_raw(Box::new(HashMap::with_capacity(1)));
         }

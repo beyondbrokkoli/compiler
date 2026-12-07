@@ -21,13 +21,19 @@ pub unsafe extern "C" fn alm_coro_resume(co: i64, t: *mut AlmTable) -> i64 {
     }
     if unsafe { vx_coro_status(id) } == 1 && !t.is_null() {
         let esize = unsafe { (&*t).esize };
+        // NaN64: the cell IS the word — no truncation. A raw Table<Int>
+        // `-1` forwarded verbatim into a kind == 4 row must arrive as the
+        // tagged cell, not a low-u64 remnant that decodes as a subnormal
+        // Float (NaN64-design.md §6.1).
         let mut lanes = [0u64; 3];
         for (i, lane) in lanes.iter_mut().enumerate() {
-            let mut buf: u128 = 0;
-            unsafe { alm_tbl_get(t, i as i64, ptr::addr_of_mut!(buf).cast(), esize) };
-            *lane = buf as u64;
+            unsafe { alm_tbl_get(t, i as i64, ptr::addr_of_mut!(*lane).cast(), esize) };
         }
-        unsafe { vx_coro_send(id, lanes[0], lanes[1], lanes[2]) };
+        // The spawn table's elem kind rides with the words: the worker
+        // boxes homogeneous lanes into the callee's row and refuses a
+        // tagged table into a homogeneous boundary (design §6.1).
+        let in_kind = unsafe { (*t).elem_kind } as u32;
+        unsafe { vx_coro_send(id, in_kind, lanes[0], lanes[1], lanes[2]) };
     }
     let mut done: i32 = 0;
     let value = unsafe {

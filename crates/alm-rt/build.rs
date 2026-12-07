@@ -2,7 +2,7 @@ use std::env;
 use std::path::PathBuf;
 
 fn build_async_core() {
-    const SOURCES: [&str; 8] = [
+    const SOURCES: [&str; 9] = [
         "sys_sync.c",
         "state_globals.c",
         "mailbox.c",
@@ -11,6 +11,7 @@ fn build_async_core() {
         "alm_tenant.c",
         "alm_coro.c",
         "str_pool.c",
+        "bigint_pool.c",
     ];
 
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));

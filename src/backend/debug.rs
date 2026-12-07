@@ -141,7 +141,7 @@ fn dbg_ty(kind: RegKind) -> &'static str {
         RegKind::Int => "i64",
         RegKind::Float => "double",
         RegKind::Bool => "i1",
-        RegKind::Any => "i128",
+        RegKind::Any => "i64",
         RegKind::Ptr => "ptr",
     }
 }

@@ -651,6 +651,10 @@ local CATALOG = {
     law = "under reserve with base-0 rows, # renders the reserved span "
       .. "(the stored literal key counts); Lua's border runs the contiguous prefix",
     closes = "--len=run --index-base=1" },
+  { id = "int-flt-cross-tag",
+    law = "an Any cell's Int == Flt stays false — the dialect's strict "
+      .. "numeric separation; the Luas cross the int/float line (NaN64 Ruling 2)",
+  },
 }
 
 -- the catalog is indexed once at load: ids are unique and never "?"

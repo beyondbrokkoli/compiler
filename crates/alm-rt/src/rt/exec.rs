@@ -8,13 +8,14 @@ use super::*;
 #[cfg_attr(miri, allow(dead_code))]
 unsafe extern "C" {
     pub(crate) fn vx_str_intern(s: *const u8, len: usize) -> *const u8;
+    pub(crate) fn vx_bigint_intern(v: i64) -> *const i64;
     pub(crate) fn vx_str_register(strtab: *mut *const u8, n: usize);
     pub(crate) fn vx_exec_register(name: *const i8, flags: u32) -> i32;
     pub(crate) fn vx_exec_census_set(id: i32, live: i64, total: i64);
     pub(crate) fn vx_exec_state_set(id: i32, state: u32);
     pub(crate) fn vx_exec_count() -> i32;
     pub(crate) fn vx_coro_create(lib: *mut c_void) -> i32;
-    pub(crate) fn vx_coro_send(id: i32, a: u64, b: u64, c: u64);
+    pub(crate) fn vx_coro_send(id: i32, in_kind: u32, a: u64, b: u64, c: u64);
     pub(crate) fn vx_coro_start(id: i32) -> i32;
     pub(crate) fn vx_coro_pull(id: i32, done: *mut i32) -> i64;
     pub(crate) fn vx_coro_yield(value: u64) -> i64;
@@ -122,7 +123,7 @@ unsafe fn set_word(t: *mut AlmTable, i: i64, w: &[u8], kind: i32) -> Result<(), 
         }
         ALM_ARG_ANY => {
             let v = unsafe { any_of_word(w) };
-            unsafe { alm_tbl_set_any(t, i, v) };
+            unsafe { alm_tbl_set_any(t, i, v as i64) };
         }
         _ => return Err(()),
     }

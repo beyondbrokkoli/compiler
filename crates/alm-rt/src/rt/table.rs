@@ -146,9 +146,9 @@ pub trait CellRepr: Copy + cell_sealed::Sealed {
 
     unsafe fn load_slot(slot: *const u8) -> Self;
 
-    fn to_lane(self) -> u128;
+    fn to_lane(self) -> u64;
 
-    fn from_lane(lane: u128) -> Self;
+    fn from_lane(lane: u64) -> Self;
 
     unsafe fn store_span(slot: *mut u8, cell: Self);
 
@@ -159,7 +159,6 @@ pub trait CellRepr: Copy + cell_sealed::Sealed {
 
 impl cell_sealed::Sealed for u8 {}
 impl cell_sealed::Sealed for u64 {}
-impl cell_sealed::Sealed for u128 {}
 
 impl CellRepr for u8 {
     const ESIZE: usize = 1;
@@ -167,10 +166,10 @@ impl CellRepr for u8 {
     unsafe fn load_slot(slot: *const u8) -> Self {
         unsafe { *slot }
     }
-    fn to_lane(self) -> u128 {
-        u128::from(self)
+    fn to_lane(self) -> u64 {
+        u64::from(self)
     }
-    fn from_lane(lane: u128) -> Self {
+    fn from_lane(lane: u64) -> Self {
         (lane & 0xff) as u8
     }
     unsafe fn store_span(slot: *mut u8, cell: Self) {
@@ -191,11 +190,11 @@ impl CellRepr for u64 {
         debug_assert!(slot.addr() & 7 == 0, "u64 slot cell not 8-aligned");
         unsafe { (slot as *const u64).read() }
     }
-    fn to_lane(self) -> u128 {
-        u128::from(self)
+    fn to_lane(self) -> u64 {
+        self
     }
-    fn from_lane(lane: u128) -> Self {
-        lane as u64
+    fn from_lane(lane: u64) -> Self {
+        lane
     }
     unsafe fn store_span(slot: *mut u8, cell: Self) {
         unsafe { (slot as *mut u64).write(cell) };
@@ -209,39 +208,15 @@ impl CellRepr for u64 {
     }
 }
 
-impl CellRepr for u128 {
-    const ESIZE: usize = 16;
-    const ALIGN: usize = 16;
-    unsafe fn load_slot(slot: *const u8) -> Self {
-        debug_assert!(slot.addr() & 15 == 0, "u128 slot cell not 16-aligned");
-        unsafe { (slot as *const u128).read() }
-    }
-    fn to_lane(self) -> u128 {
-        self
-    }
-    fn from_lane(lane: u128) -> Self {
-        lane
-    }
-    unsafe fn store_span(slot: *mut u8, cell: Self) {
-        debug_assert!(slot.addr() & 15 == 0, "u128 span cell not 16-aligned");
-        unsafe { (slot as *mut u128).write(cell) };
-    }
-    unsafe fn load_span(slot: *const u8) -> Self {
-        debug_assert!(slot.addr() & 15 == 0, "u128 span cell not 16-aligned");
-        unsafe { (slot as *const u128).read() }
-    }
-    unsafe fn store_dst(cell: Self, dst: *mut u8) {
-        debug_assert!(dst.addr() & 15 == 0, "u128 dst cell not 16-aligned");
-        unsafe { (dst as *mut u128).write(cell) };
-    }
-}
+// NaN64: the u128 CellRepr is deleted — the cell IS the word, the u64
+// lane carries the tagged Any cell (design §6.3.1). The register face
+// joins the esize-8 lane through `esize_register_lane!` below.
 
-const _: () = assert!(u8::ESIZE == 1 && u64::ESIZE == 8 && u128::ESIZE == 16);
+const _: () = assert!(u8::ESIZE == 1 && u64::ESIZE == 8);
 const _: () = {
-    assert!(u8::ALIGN == 8 && u64::ALIGN == 8 && u128::ALIGN == 16);
+    assert!(u8::ALIGN == 8 && u64::ALIGN == 8);
     assert!(span_align(u8::ESIZE) == u8::ALIGN);
     assert!(span_align(u64::ESIZE) == u64::ALIGN);
-    assert!(span_align(u128::ESIZE) == u128::ALIGN);
 };
 
 macro_rules! refuse_null_table {
@@ -269,7 +244,6 @@ macro_rules! esize_dispatch {
         match unsafe { (&*$t).esize } {
             1 => unsafe { $lane::<u8>($($args),*) },
             8 => unsafe { $lane::<u64>($($args),*) },
-            16 => unsafe { $lane::<u128>($($args),*) },
             FREE_POISON_ESIZE => alm_fatal!(
                 "alm fatal: store through a released row — its housing was already overwritten"
             ),
@@ -284,7 +258,22 @@ macro_rules! esize_dispatch {
 macro_rules! esize_register_lane {
     ($t:expr, $body:expr) => {
         match unsafe { (&*$t).esize } {
-            16 => $body,
+            8 => {
+                // NaN64: the register face requires BOTH the 8-wide lane
+                // and the any elem kind — an accidental `_any` call on a
+                // homogeneous Table<Int>/Float/Str row is its own failure
+                // class, distinct in receipts from the esize one
+                // (design §6.3.4). Null-table register loads return 0
+                // before this check (the reg-load arm's `t.is_null()`).
+                if unsafe { (&*$t).elem_kind } != ALM_ARG_ANY as u8 {
+                    alm_fatal!(
+                        "alm runtime error: AlmTable elem_kind {} has no register cell face — \
+                         the _any register ABI demands an any row",
+                        unsafe { (&*$t).elem_kind }
+                    );
+                }
+                $body
+            }
             FREE_POISON_ESIZE => alm_fatal!(
                 "alm fatal: store through a released row — its housing was already overwritten"
             ),
@@ -335,22 +324,22 @@ macro_rules! define_table_abi {
         $(
             $(#[$rs_meta])*
             #[unsafe(no_mangle)]
-            pub unsafe extern "C" fn $rs_fn(t: *mut AlmTable, key: i64, val: i128) {
+            pub unsafe extern "C" fn $rs_fn(t: *mut AlmTable, key: i64, val: i64) {
                 refuse_null_table!(t);
                 esize_register_lane!(
                     t,
-                    unsafe { $rs_core::<u128>(t, key, val as u128 $(, $rs_extra)*, &[]) }
+                    unsafe { $rs_core::<u64>(t, key, val as u64 $(, $rs_extra)*, &[]) }
                 );
             }
         )*
         $(
             $(#[$rl_meta])*
             #[unsafe(no_mangle)]
-            pub unsafe extern "C" fn $rl_fn(t: *mut AlmTable, key: i64) -> i128 {
+            pub unsafe extern "C" fn $rl_fn(t: *mut AlmTable, key: i64) -> i64 {
                 if t.is_null() {
                     return 0;
                 }
-                esize_register_lane!(t, unsafe { $rl_core::<u128>(t, key) as i128 })
+                esize_register_lane!(t, unsafe { $rl_core::<u64>(t, key) as i64 })
             }
         )*
     };
@@ -530,12 +519,12 @@ unsafe fn set_core<C: CellRepr>(
     }
 }
 
-pub(crate) unsafe fn lane_child(lane: u128) -> Option<*mut AlmTable> {
+pub(crate) unsafe fn lane_child(lane: u64) -> Option<*mut AlmTable> {
     let child = ptr::with_exposed_provenance_mut::<AlmTable>(lane as usize);
     valid_slot_addr(child as usize).then_some(child)
 }
 
-pub(crate) unsafe fn reclaim_lane(lane: u128, keeps: &[*mut AlmTable]) {
+pub(crate) unsafe fn reclaim_lane(lane: u64, keeps: &[*mut AlmTable]) {
     if let Some(child) = unsafe { lane_child(lane) } {
         unsafe { free_tbl(child, keeps) };
     }
@@ -579,7 +568,7 @@ unsafe fn mark_kept_descendants(tbl: *mut AlmTable, keeps: &[*mut AlmTable]) {
     if tbl.contains_tables == 0 {
         return;
     }
-    let visit = |lane: u128| {
+    let visit = |lane: u64| {
         let Some(child) = (unsafe { lane_child(lane) }) else {
             return;
         };
@@ -592,7 +581,7 @@ unsafe fn mark_kept_descendants(tbl: *mut AlmTable, keeps: &[*mut AlmTable]) {
     if tbl.mode == TableMode::Dense && !tbl.data.is_null() {
         let lanes = unsafe { std::slice::from_raw_parts(tbl.data.cast::<u64>(), tbl.len as usize) };
         for &lane in lanes {
-            visit(u128::from(lane));
+            visit(lane);
         }
     }
     if !tbl.sparse_map.is_null() {

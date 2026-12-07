@@ -72,7 +72,7 @@ vmath_thread_t vx_thread_start(void* (*func)(void*), void* arg);
 void           vx_thread_join(vmath_thread_t thread);
 
 int32_t  vx_coro_create(void* lib);
-void     vx_coro_send(int32_t id, uint64_t a, uint64_t b, uint64_t c);
+void     vx_coro_send(int32_t id, uint32_t in_kind, uint64_t a, uint64_t b, uint64_t c);
 int32_t  vx_coro_start(int32_t id);
 int64_t  vx_coro_pull(int32_t id, int32_t* done);
 int64_t  vx_coro_yield(uint64_t value);
@@ -81,6 +81,7 @@ void     vx_coro_join(int32_t id);
 void     vx_coro_quiesce(void);
 
 const uint8_t* vx_str_intern(const uint8_t* s, size_t len);
+const int64_t* vx_bigint_intern(int64_t v);
 void           vx_str_register(const uint8_t** strtab, int64_t n);
 
 #ifdef __cplusplus

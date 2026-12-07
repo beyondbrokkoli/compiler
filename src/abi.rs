@@ -6,7 +6,7 @@ pub fn elem_size(ty: &Ty) -> u32 {
     match ty {
         Ty::Bool => 1,
         Ty::Unknown(_) => 1,
-        Ty::Any => 16,
+        Ty::Any => 8,
         _ => 8,
     }
 }

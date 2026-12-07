@@ -100,10 +100,10 @@ pub fn generate_llvm_ir(program: &IrProgram) -> Result<String, Vec<Diagnostic>> 
                     if *val { 1 } else { 0 }
                 )),
                 Instr::LoadAnyZero { target } => {
-                    code.push_str(&format!("  %v{} = add i128 0, 0\n", target.id))
+                    code.push_str(&format!("  %v{} = add i64 0, 0\n", target.id))
                 }
                 Instr::LoadAnyNil { target } => code.push_str(&format!(
-                    "  %v{} = add i128 {}, 0\n",
+                    "  %v{} = add i64 {}, 0\n",
                     target.id,
                     abi::ALM_ANY_NIL
                 )),
@@ -169,7 +169,7 @@ pub fn generate_llvm_ir(program: &IrProgram) -> Result<String, Vec<Diagnostic>> 
                 Instr::AnyLen { target, source } => {
                     decls.need(SymId::AnyLen);
                     code.push_str(&format!(
-                        "  %v{} = call i64 @alm_any_len(i128 %v{})\n",
+                        "  %v{} = call i64 @alm_any_len(i64 %v{})\n",
                         target.id, source.id
                     ));
                 }
@@ -184,21 +184,21 @@ pub fn generate_llvm_ir(program: &IrProgram) -> Result<String, Vec<Diagnostic>> 
                     PackRegs::Int(s) => {
                         decls.need(SymId::AnyFromInt);
                         code.push_str(&format!(
-                            "  %v{} = call i128 @alm_any_from_int(i64 %v{})\n",
+                            "  %v{} = call i64 @alm_any_from_int(i64 %v{})\n",
                             target.id, s.id
                         ));
                     }
                     PackRegs::Float(s) => {
                         decls.need(SymId::AnyFromFloat);
                         code.push_str(&format!(
-                            "  %v{} = call i128 @alm_any_from_float(double %v{})\n",
+                            "  %v{} = call i64 @alm_any_from_float(double %v{})\n",
                             target.id, s.id
                         ));
                     }
                     PackRegs::Bool(s) => {
                         decls.need(SymId::AnyFromBool);
                         code.push_str(&format!(
-                            "  %v{t}.bz = zext i1 %v{src} to i8\n  %v{t} = call i128 \
+                            "  %v{t}.bz = zext i1 %v{src} to i8\n  %v{t} = call i64 \
                              @alm_any_from_bool(i8 %v{t}.bz)\n",
                             t = target.id,
                             src = s.id
@@ -207,7 +207,7 @@ pub fn generate_llvm_ir(program: &IrProgram) -> Result<String, Vec<Diagnostic>> 
                     PackRegs::Str(s) => {
                         decls.need(SymId::AnyFromStr);
                         code.push_str(&format!(
-                            "  %v{} = call i128 @alm_any_from_str(ptr %v{})\n",
+                            "  %v{} = call i64 @alm_any_from_str(ptr %v{})\n",
                             target.id, s.id
                         ));
                     }
@@ -527,7 +527,7 @@ pub fn generate_llvm_ir(program: &IrProgram) -> Result<String, Vec<Diagnostic>> 
                             Ty::Any => {
                                 decls.need(SymId::AnyPrint);
                                 code.push_str(&format!(
-                                    "  call void @alm_any_print(i128 %v{})\n",
+                                    "  call void @alm_any_print(i64 %v{})\n",
                                     r
                                 ));
                             }

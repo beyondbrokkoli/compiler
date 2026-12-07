@@ -15,12 +15,11 @@ fn elem_layout(len: i64, esize: usize) -> Layout {
     Layout::from_size_align(bytes, span_align(esize)).unwrap_or_else(|_| abort_alloc(bytes))
 }
 
-pub(crate) const fn span_align(esize: usize) -> usize {
-    if esize == u128::ESIZE {
-        u128::ALIGN
-    } else {
-        u64::ALIGN
-    }
+pub(crate) const fn span_align(_esize: usize) -> usize {
+    // NaN64: every cell is 8-wide — the esize-16 special case died with
+    // the u128 CellRepr (design §6.3.2). The parameter stays so call
+    // sites read unchanged.
+    u64::ALIGN
 }
 
 #[cold]
@@ -185,7 +184,10 @@ pub unsafe extern "C" fn alm_tbl_free_except_n(
 pub(crate) const FREE_POISON_ESIZE: usize = 0xDEAD_F8EE_DEAD_F8EE;
 
 pub(crate) fn header_is_sane(esize: usize, len: i64, mode: u8) -> bool {
-    esize != FREE_POISON_ESIZE && matches!(esize, 1 | 8 | 16) && mode <= 1 && len >= 0
+    // NaN64: esize lives in {1, 8} — the 16 arm died with the u128 lane.
+    // Listed twice in the design's inventory on purpose (§6.3.5): it is
+    // the easy-to-miss one.
+    esize != FREE_POISON_ESIZE && matches!(esize, 1 | 8) && mode <= 1 && len >= 0
 }
 
 unsafe fn validate_header_before_free(t: *mut AlmTable, prev_allocs: usize) {
@@ -262,7 +264,7 @@ pub(crate) unsafe fn free_tbl(t: *mut AlmTable, keeps: &[*mut AlmTable]) {
             let lanes =
                 unsafe { std::slice::from_raw_parts(tbl.data.cast::<u64>(), tbl.len as usize) };
             for &lane in lanes {
-                unsafe { reclaim_lane(u128::from(lane), keeps) };
+                unsafe { reclaim_lane(lane, keeps) };
             }
         }
         if !tbl.sparse_map.is_null() {
@@ -273,12 +275,8 @@ pub(crate) unsafe fn free_tbl(t: *mut AlmTable, keeps: &[*mut AlmTable]) {
     }
 
     if !tbl.sparse_map.is_null() {
-        let _ = unsafe {
-            Box::from_raw(
-                tbl.sparse_map
-                    .cast::<std::collections::HashMap<i64, u128>>(),
-            )
-        };
+        let _ =
+            unsafe { Box::from_raw(tbl.sparse_map.cast::<std::collections::HashMap<i64, u64>>()) };
     }
     if tbl.mode != TableMode::Sparse && !tbl.data.is_null() {
         if tbl.reserve != 0 {

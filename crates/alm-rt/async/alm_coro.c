@@ -1,6 +1,8 @@
 
 #include <dlfcn.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 #include "sys_sync.h"
 #include "alm_async.h"
@@ -30,7 +32,22 @@ static void* coro_thread_fn(void* argp) {
         void* args = NULL;
         if (x_kind != NULL && x_new != NULL && x_set != NULL && x_kind() >= 0) {
             int32_t kind = x_kind();
-            uint64_t esize = (kind == 2) ? 1u : (kind == 4) ? 16u : 8u;
+            /* NaN64: the 16u arm died with the 16-byte cell — every
+               scalar row is 8 bytes, bool stays 1 (design §6.1.3). */
+            uint64_t esize = (kind == 2) ? 1u : 8u;
+            uint32_t in_kind = L(co->in_kind);
+            if (kind != 4 && in_kind == 4) {
+                /* Ruled at the execution card (NaN64-design.md §6.1):
+                   the reverse direction refuses — a tagged spawn table
+                   cannot enter a homogeneous row, and pre-15's raw
+                   low-u64 forwarding mis-decodes every NaN64 word. */
+                fprintf(stderr,
+                        "alm fatal: async.resume refuses a tagged spawn — the spawn table "
+                        "holds any cells (elem kind 4) but the module's boundary is kind %d; "
+                        "a boxed cell cannot enter a scalar row\n",
+                        kind);
+                abort();
+            }
             args = x_new(esize, (uint8_t)((kind & 0x07) << 1));
             if (args != NULL) {
                 uint64_t ins[3] = {
@@ -46,9 +63,52 @@ static void* coro_thread_fn(void* argp) {
                         x_set(args, i, &b);
                     }
                 } else if (kind == 4) {
+                    /* The boxed boundary: in_kind 4 rides verbatim (also
+                       fixing pre-15's dropped tags for Float/Bool/Str
+                       cells); homogeneous lanes box through the callee's
+                       own alm_any_from_* (dlsym'd — the pool lives in
+                       libalm_async.so, the mint law lives in the module);
+                       a null spawn table read in_kind 0 and boxes
+                       Int(0), the zero-lane law. */
+                    uint64_t (*x_from_int)(int64_t) =
+                        (uint64_t (*)(int64_t))dlsym(co->lib, "alm_any_from_int");
+                    uint64_t (*x_from_float)(double) =
+                        (uint64_t (*)(double))dlsym(co->lib, "alm_any_from_float");
+                    uint64_t (*x_from_bool)(uint8_t) =
+                        (uint64_t (*)(uint8_t))dlsym(co->lib, "alm_any_from_bool");
+                    uint64_t (*x_from_str)(const void*) =
+                        (uint64_t (*)(const void*))dlsym(co->lib, "alm_any_from_str");
                     for (int i = 0; i < 3; i++) {
-                        unsigned __int128 cell = (unsigned __int128)ins[i];
-                        x_set(args, i, &cell);
+                        uint64_t w = 0;
+                        switch (in_kind) {
+                            case 4:
+                                w = ins[i];
+                                break;
+                            case 1:
+                                if (x_from_float) {
+                                    double d;
+                                    memcpy(&d, &ins[i], sizeof d);
+                                    w = x_from_float(d);
+                                }
+                                break;
+                            case 2:
+                                if (x_from_bool) {
+                                    w = x_from_bool(ins[i] ? 1 : 0);
+                                }
+                                break;
+                            case 3:
+                                if (x_from_str) {
+                                    w = x_from_str((const void*)(uintptr_t)ins[i]);
+                                }
+                                break;
+                            case 0:
+                            default:
+                                if (x_from_int) {
+                                    w = x_from_int((int64_t)ins[i]);
+                                }
+                                break;
+                        }
+                        x_set(args, i, &w);
                     }
                 }
             }
@@ -90,6 +150,7 @@ EXPORT int32_t vx_coro_create(void* lib) {
             atomic_init(&g_coros.slots[i].in_a, 0);
             atomic_init(&g_coros.slots[i].in_b, 0);
             atomic_init(&g_coros.slots[i].in_c, 0);
+            atomic_init(&g_coros.slots[i].in_kind, 0);
             atomic_init(&g_coros.slots[i].yield_seq, 0);
             g_coros.slots[i].held_idx = -1;
             S(g_ring.ready_idx[i], -1);
@@ -101,9 +162,10 @@ EXPORT int32_t vx_coro_create(void* lib) {
     return -1;
 }
 
-EXPORT void vx_coro_send(int32_t id, uint64_t a, uint64_t b, uint64_t c) {
+EXPORT void vx_coro_send(int32_t id, uint32_t in_kind, uint64_t a, uint64_t b, uint64_t c) {
     CoroSlot* co = coro_slot(id);
     if (co == NULL) return;
+    S(co->in_kind, in_kind);
     S_R(co->in_a, a);
     S_R(co->in_b, b);
     S_R(co->in_c, c);

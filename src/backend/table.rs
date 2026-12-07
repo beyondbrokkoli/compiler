@@ -153,7 +153,7 @@ pub(super) fn emit_table_get<E: Repr>(
     decls.need(flag);
     if E::REG_FACE {
         code.push_str(&format!(
-            "  %v{target} = call i128 @{sym}(ptr %v{table}, i64 %v{index})\n",
+            "  %v{target} = call i64 @{sym}(ptr %v{table}, i64 %v{index})\n",
             target = target.id,
             sym = sym,
             table = table.id,
@@ -300,7 +300,7 @@ fn checked_store<E: Repr>(
     if E::REG_FACE {
         decls.need(SymId::TblSetAny);
         format!(
-            "  call void @alm_tbl_set_any(ptr %v{table}, i64 %v{index}, i128 {v})\n",
+            "  call void @alm_tbl_set_any(ptr %v{table}, i64 %v{index}, i64 {v})\n",
             table = table.id,
             index = index.id,
             v = val_use
@@ -384,7 +384,7 @@ pub(super) fn emit_table_set<E: Repr>(
     decls.need(flag);
     if E::REG_FACE {
         code.push_str(&format!(
-            "  call void @{sym}(ptr %v{table}, i64 %v{index}, i128 %v{value})\n",
+            "  call void @{sym}(ptr %v{table}, i64 %v{index}, i64 %v{value})\n",
             sym = sym,
             table = table.id,
             index = index.id(),

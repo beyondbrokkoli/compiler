@@ -97,7 +97,7 @@ pub(super) fn cmp_regs(
         } => {
             decls.need(SymId::AnyEq);
             code.push_str(&format!(
-                "  %a{}.eq = call i32 @alm_any_eq(i128 %v{}, i128 %v{})\n\
+                "  %a{}.eq = call i32 @alm_any_eq(i64 %v{}, i64 %v{})\n\
                    %v{} = icmp ne i32 %a{}.eq, 0\n",
                 target.id, left.id, right.id, target.id, target.id
             ));

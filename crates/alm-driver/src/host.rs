@@ -1,16 +1,23 @@
 use alm_abi::{
     ALM_ARG_ANY, ALM_ARG_BOOL, ALM_ARG_FLOAT, ALM_ARG_INT, ALM_ARG_NONE, ALM_ARG_STRING,
+    ALM_CELL_BIGINT, ALM_CELL_BOOL, ALM_CELL_INT, ALM_CELL_NIL, ALM_CELL_PAYLOAD, ALM_CELL_STR,
     AlmArgKind, AlmExec, AlmStrIntern, AlmTblFree, AlmTblGet, AlmTblNew, AlmTblSet, AlmTblSetAny,
-    RawAlmTable, alm_any_pack, arg_kind_table, arg_kind_words, classify_word,
+    NAN64_FLOAT_MIN, RawAlmTable, any_as_float_unchecked, any_as_int_inline, any_pack_bool,
+    any_pack_float, any_pack_str, arg_kind_table, arg_kind_words, classify_word,
 };
 use std::ffi::{CString, c_void};
+use std::ptr;
 
 enum HostArg {
     Int(i64),
     Float(f64),
     Bool(bool),
     Str(Vec<u8>),
-    Any(i128),
+    /// kind == ANY: the classified word defers to the store loop, which
+    /// owns the dlsym'd mint law — parse_word cannot pack an out-of-i48
+    /// int host-side (the pool lives in the loaded .so), mirroring the
+    /// Str deferral (design §6.2.3).
+    Any(alm_abi::AnyWord),
 }
 
 fn parse_word(raw: &str, kind: i32) -> Result<HostArg, ()> {
@@ -23,25 +30,18 @@ fn parse_word(raw: &str, kind: i32) -> Result<HostArg, ()> {
             _ => Err(()),
         },
         ALM_ARG_STRING => Ok(HostArg::Str(raw.as_bytes().to_vec())),
-        ALM_ARG_ANY => {
-            use ALM_ARG_FLOAT as K_FLOAT;
-            use ALM_ARG_INT as K_INT;
-            let cell = match classify_word(raw.as_bytes()) {
-                alm_abi::AnyWord::Int(v) => alm_any_pack(K_INT, v as u64),
-                alm_abi::AnyWord::Float(v) => alm_any_pack(K_FLOAT, v.to_bits()),
-                alm_abi::AnyWord::Bool(v) => alm_any_pack(ALM_ARG_BOOL, u64::from(v)),
-                alm_abi::AnyWord::Str => {
-                    return Ok(HostArg::Str(raw.as_bytes().to_vec()));
-                }
-            };
-            Ok(HostArg::Any(cell))
-        }
+        ALM_ARG_ANY => match classify_word(raw.as_bytes()) {
+            alm_abi::AnyWord::Str => Ok(HostArg::Str(raw.as_bytes().to_vec())),
+            w => Ok(HostArg::Any(w)),
+        },
         _ => Err(()),
     }
 }
 
 const RTLD_NOW: i32 = 0x2;
 const RTLD_LOCAL: i32 = 0x1;
+
+type AlmAnyFromInt = unsafe extern "C" fn(i64) -> u64;
 
 unsafe extern "C" {
     fn dlopen(filename: *const i8, flags: i32) -> *mut c_void;
@@ -78,13 +78,20 @@ pub unsafe fn run_boundary(words: &[String], out_path: &str) -> Result<(), Strin
     let alm_tbl_free: AlmTblFree = unsafe { resolve_symbol(dylib, b"alm_tbl_free\0")? };
     let alm_str_intern: AlmStrIntern = unsafe { resolve_symbol(dylib, b"alm_str_intern\0")? };
     let alm_arg_kind: AlmArgKind = unsafe { resolve_symbol(dylib, b"alm_arg_kind\0")? };
+    // The host cannot mint BigInt payloads itself — the pool lives in the
+    // loaded .so — so out-of-i48 CLI ints ride the module's own router
+    // (design §1.3, §6.2.3).
+    let alm_any_from_int: AlmAnyFromInt = unsafe { resolve_symbol(dylib, b"alm_any_from_int\0")? };
 
     let kind = unsafe { alm_arg_kind() };
     let mut args = std::ptr::null_mut::<RawAlmTable>();
     if kind != ALM_ARG_NONE {
         let esize = match kind {
             ALM_ARG_BOOL => 1,
-            ALM_ARG_ANY => 16,
+            // NaN64: the any row is 8 bytes like every scalar row. The
+            // frozen esize pin (design §11.2) is what catches a future
+            // host/runtime esize drift.
+            ALM_ARG_ANY => 8,
             _ => 8,
         };
         args = unsafe { alm_tbl_new(esize, ((kind as u8) & 0x07) << 1) };
@@ -104,27 +111,49 @@ pub unsafe fn run_boundary(words: &[String], out_path: &str) -> Result<(), Strin
                 }
             }
         }
-        for (i, v) in parsed.iter().enumerate() {
+        for (i, v) in parsed.into_iter().enumerate() {
             match v {
                 HostArg::Int(x) => unsafe {
-                    alm_tbl_set(args, i as i64, (x as *const i64).cast::<u8>())
+                    alm_tbl_set(args, i as i64, (&x as *const i64).cast::<u8>())
                 },
                 HostArg::Float(x) => unsafe {
-                    alm_tbl_set(args, i as i64, (x as *const f64).cast::<u8>())
+                    alm_tbl_set(args, i as i64, (&x as *const f64).cast::<u8>())
                 },
                 HostArg::Bool(b) => unsafe {
-                    alm_tbl_set(args, i as i64, (&u8::from(*b) as *const u8).cast::<u8>())
+                    alm_tbl_set(args, i as i64, (&u8::from(b) as *const u8).cast::<u8>())
                 },
                 HostArg::Str(bytes) => unsafe {
                     let p = alm_str_intern(bytes.as_ptr(), bytes.len());
                     if kind == ALM_ARG_ANY {
-                        let cell = alm_any_pack(ALM_ARG_STRING, p as u64);
-                        alm_tbl_set_any(args, i as i64, cell);
+                        // The host-side mirror of the mint guard: a payload
+                        // pointer that does not fit the 48-bit lane dies
+                        // loudly here too (design §3, §6.2.3).
+                        if (p as u64) >> 48 != 0 {
+                            eprintln!(
+                                "alm host error: NaN64 pointer overflow — {:#x} does not \
+                                 fit the 48-bit payload lane",
+                                p as u64
+                            );
+                            std::process::exit(1);
+                        }
+                        alm_tbl_set_any(args, i as i64, any_pack_str(p) as i64);
                     } else {
                         alm_tbl_set(args, i as i64, (&p as *const *const u8).cast::<u8>());
                     }
                 },
-                HostArg::Any(v) => unsafe { alm_tbl_set_any(args, i as i64, *v) },
+                HostArg::Any(w) => unsafe {
+                    let cell: u64 = match w {
+                        alm_abi::AnyWord::Int(v) => alm_any_from_int(v),
+                        alm_abi::AnyWord::Float(v) => any_pack_float(v),
+                        alm_abi::AnyWord::Bool(v) => any_pack_bool(v),
+                        // Not reachable through parse_word (strings defer
+                        // to HostArg::Str), but the mint law stays total:
+                        // an empty intern — NULL encodes the empty string
+                        // cell cleanly (design §3).
+                        alm_abi::AnyWord::Str => any_pack_str(alm_str_intern(std::ptr::null(), 0)),
+                    };
+                    alm_tbl_set_any(args, i as i64, cell as i64);
+                },
             }
         }
     }
@@ -158,11 +187,15 @@ unsafe fn render_boundary(t: *mut RawAlmTable, depth: u32, alm_tbl_get: AlmTblGe
 
 unsafe fn render_cells(t: *mut RawAlmTable, depth: u32, alm_tbl_get: AlmTblGet) -> String {
     let (len, esize, contains_tables) = unsafe { ((*t).len, (*t).esize, (*t).contains_tables) };
+    let elem_kind = unsafe { (*t).elem_kind };
     let rows = contains_tables != 0 && esize == 8;
     let shown = len.clamp(0, if depth == 0 { 8 } else { 4 }) as usize;
     let mut cells = Vec::with_capacity(shown);
     for i in 0..shown as i64 {
-        let mut buf = [0u8; 16];
+        // NaN64: the any row is one 8-byte word like every other row —
+        // the cell IS the tagged value. Detection rides elem_kind, not
+        // the esize proxy that died with the 16-byte cell (§6.2.1).
+        let mut buf = [0u8; 8];
         unsafe { alm_tbl_get(t, i, buf.as_mut_ptr(), esize) };
         if rows {
             let row = usize::from_ne_bytes(buf[..8].try_into().unwrap()) as *mut RawAlmTable;
@@ -175,20 +208,28 @@ unsafe fn render_cells(t: *mut RawAlmTable, depth: u32, alm_tbl_get: AlmTblGet) 
             } else {
                 "row…".to_string()
             });
-        } else if esize == 16 {
-            let payload = u64::from_ne_bytes(buf[..8].try_into().unwrap());
-            let tag = i32::from_ne_bytes(buf[8..12].try_into().unwrap());
-            cells.push(match tag {
-                k if k == ALM_ARG_INT => format!("{}:int", payload as i64),
-                k if k == ALM_ARG_FLOAT => {
-                    format!("{}:float", f64::from_bits(payload))
+        } else if elem_kind == ALM_ARG_ANY as u8 {
+            let w = u64::from_ne_bytes(buf);
+            cells.push(match w >> 48 {
+                ALM_CELL_INT => format!("{}:int", any_as_int_inline(w)),
+                ALM_CELL_NIL => "nil".to_string(),
+                ALM_CELL_BOOL => format!("{}:bool", (w & ALM_CELL_PAYLOAD) != 0),
+                ALM_CELL_STR => format!("{:#x}:string", w & ALM_CELL_PAYLOAD),
+                ALM_CELL_BIGINT => {
+                    // The pool lives in libalm_async.so and the host has
+                    // the module loaded — the pointer is valid in this
+                    // address space, deref in-process (§6.2.1).
+                    let p = (w & ALM_CELL_PAYLOAD) as usize;
+                    let v = unsafe { *(ptr::with_exposed_provenance::<i64>(p)) };
+                    format!("{v}:bigint")
                 }
-                k if k == ALM_ARG_BOOL => format!("{}:bool", payload != 0),
-                k if k == ALM_ARG_STRING => format!("{payload:#x}:string"),
-                _ => format!("{payload}:int"),
+                k if k >= NAN64_FLOAT_MIN => format!("{}:float", any_as_float_unchecked(w)),
+                // Reserved tags render the raw word with a ? — a bad
+                // decode is visible, never silent (§6.2.1, §12.5).
+                _ => format!("{w:#x}?"),
             });
         } else if esize == 8 {
-            cells.push(i64::from_ne_bytes(buf[..8].try_into().unwrap()).to_string());
+            cells.push(i64::from_ne_bytes(buf).to_string());
         } else {
             cells.push((buf[0] != 0).to_string());
         }
