@@ -51,7 +51,7 @@ impl Analyzer {
                 .aliases
                 .iter()
                 .copied()
-                .filter(|site| !is_root(site))
+                .filter(|site| !is_root(site) && !self.is_param_cell_ghost(*site))
                 .collect();
             if roots.is_empty() {
                 continue;
@@ -146,7 +146,19 @@ impl Analyzer {
 
         let mut frees: Vec<super::facts::DoExitFree> = Vec::new();
         for (i, b) in batch.iter().enumerate() {
-            if covered_flags[i] {
+            // Card 9 (S15): a ghost chained to a param's cell ghost is
+            // the callee's own borrower — its release rides the detached
+            // lane (the keep marks the row detached; a release of an
+            // unkept row no-ops at the runtime), never the plain free:
+            // the row's housing may live in the caller, which the
+            // callee's walk cannot see.
+            let param_borrower = b.ghosts.iter().any(|g| {
+                self.lattice
+                    .ghost_mints
+                    .get(g)
+                    .is_some_and(|m| m.bases.iter().any(|base| self.is_param_cell_ghost(*base)))
+            });
+            if covered_flags[i] || param_borrower {
                 if let Some(ghost) = b
                     .ghosts
                     .iter()

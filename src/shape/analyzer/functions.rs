@@ -241,18 +241,50 @@ impl Analyzer {
         self.fn_scope_entries.push(self.walk.scopes.len());
         let mut result = Ok(());
         self.with_scope(|an| {
+            // Card 9 (S15): the stored param's cell is a fiction the
+            // lattice can see — a ghost whose mint the call sites feed
+            // with the argument's aliases. The binding carries it so the
+            // reads through the param mint borrower ghosts chained to
+            // the same base, and the stores see it in their obj aliases;
+            // the walk's own param face is Pending, so the binding types
+            // as a table of unknown cells (the checker owns the real
+            // face through the call's signature).
+            let mut cell_ghosts: Vec<(String, usize)> = Vec::new();
+            for p in params {
+                if an
+                    .fn_store_params
+                    .get(&fn_ptr)
+                    .is_some_and(|s| s.contains(p))
+                {
+                    let g = an.param_cell_ghost(fn_ptr, p);
+                    cell_ghosts.push((p.clone(), g));
+                }
+            }
             let scope = an.walk.scopes.last_mut().unwrap();
             for p in params {
                 an.holds.num_assigns.insert(p.clone(), vec![NumExpr::Other]);
-                scope.insert(
-                    p.clone(),
-                    Binding::new(TableShape {
-                        ty: Pending,
-                        layout: LayoutVerdict::default(),
-                        aliases: BTreeSet::new(),
-                        lineage: BTreeMap::new(),
-                    }),
-                );
+                if let Some((_, g)) = cell_ghosts.iter().find(|(n, _)| n == p) {
+                    let g = *g;
+                    scope.insert(
+                        p.clone(),
+                        Binding::new(TableShape {
+                            ty: Ty::Tbl(Box::new(Pending)),
+                            layout: LayoutVerdict::default(),
+                            aliases: BTreeSet::from([g]),
+                            lineage: BTreeMap::new(),
+                        }),
+                    );
+                } else {
+                    scope.insert(
+                        p.clone(),
+                        Binding::new(TableShape {
+                            ty: Pending,
+                            layout: LayoutVerdict::default(),
+                            aliases: BTreeSet::new(),
+                            lineage: BTreeMap::new(),
+                        }),
+                    );
+                }
             }
             an.walk_stmts(rec, body);
             if let Err(err) = an.decide_scope_exit(rec, key) {

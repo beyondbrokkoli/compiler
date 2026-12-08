@@ -520,6 +520,32 @@ impl Analyzer {
                 r = join_ty(&r, &self.ghost_row_elem(*s));
             }
         }
+        // Card 9 (S15): a bracket read through the param's cell yields
+        // the cell's CONTENT — the record's elem face (a row). The cell
+        // ghost's mint carries the record's own sites, so the face is
+        // their elem join; ghost_row_elem would answer one layer down
+        // (the record's inner), which is the type of a read through the
+        // ROW the cell holds, not of the row itself.
+        if field.is_none()
+            && let Some((fn_ptr, name)) = self.stored_param_of(obj)
+        {
+            let cell_ty = self
+                .param_cell_ghosts
+                .get(&(fn_ptr, name))
+                .and_then(|&g| self.lattice.ghost_mints.get(&g))
+                .map(|mint| {
+                    let mut ty = Pending;
+                    for b in &mint.bases {
+                        if !is_root(b) && !is_ghost(b) {
+                            ty = join_ty(&ty, &self.lattice.site_elem[*b]);
+                        }
+                    }
+                    ty
+                });
+            if let Some(ty) = cell_ty {
+                r = ty;
+            }
+        }
         for (&origin, (name, d)) in &lineage {
             if is_ghost(&origin) {
                 continue;
@@ -554,7 +580,44 @@ impl Analyzer {
             }
             _ => {}
         }
-        let aliases = if lineage.is_empty() || value_kind(&r) || matches!(r, Conflict) {
+        // Card 9 (S15): a read through a stored param mints a borrower
+        // ghost chained to the param's cell ghost — unless a call-site
+        // claim already covers (param, key): a caller-side borrower
+        // exists for the cell, the call-site machinery owns the row's
+        // release (the slot keep's hits), and a second borrower's
+        // release would free the row under it.
+        let claim_covers_param = match obj {
+            Expr::Identifier { name, .. } if field.is_none() => {
+                let frame = self
+                    .fn_walk
+                    .last()
+                    .map(|(fp, ps)| (*fp, ps.iter().any(|p| p == name)));
+                if let Some((fn_ptr, is_param)) = frame {
+                    is_param
+                        && self
+                            .fn_store_params
+                            .get(&fn_ptr)
+                            .is_some_and(|s| s.contains(name))
+                        && {
+                            let key_val = match &const_key {
+                                Some(GhostKey::Int(i)) => Some(*i),
+                                _ => None,
+                            };
+                            self.call_site_borrows.iter().any(|((f, _), m)| {
+                                *f == fn_ptr && m.get(name).is_some_and(|ks| ks.contains(&key_val))
+                            })
+                        }
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        };
+        let aliases = if lineage.is_empty()
+            || value_kind(&r)
+            || matches!(r, Conflict)
+            || claim_covers_param
+        {
             BTreeSet::new()
         } else {
             let node = expr.id();
@@ -1009,6 +1072,34 @@ impl Analyzer {
                 }
                 for (i, a) in args.iter().enumerate() {
                     if let Expr::Identifier { name: n, .. } = a {
+                        // Card 9 (S15): the param's cell ghost borrows the
+                        // argument's aliases — the ret-read fiction's twin.
+                        // The callee's reads through the param chain their
+                        // borrower ghosts through this base, so the row's
+                        // walk type is the record's elem face and the root
+                        // keep path matches the callee's own borrowers.
+                        if stored_params
+                            .as_ref()
+                            .is_some_and(|s| params.get(i).is_some_and(|p| s.contains(p)))
+                        {
+                            let arg_aliases: BTreeSet<usize> = self
+                                .resolve(n)
+                                .map(|(_, b)| {
+                                    b.aliases.iter().copied().filter(|s| !is_root(s)).collect()
+                                })
+                                .unwrap_or_default();
+                            let p_name = params.get(i).cloned().unwrap_or_default();
+                            let g = self.param_cell_ghost(fn_ptr, &p_name);
+                            self.lattice
+                                .ghost_mints
+                                .entry(g)
+                                .or_insert(GhostMint {
+                                    bases: BTreeSet::new(),
+                                    key: None,
+                                })
+                                .bases
+                                .extend(arg_aliases);
+                        }
                         let moves_it = moved_params
                             .as_ref()
                             .is_some_and(|m| params.get(i).is_some_and(|p| m.contains(p)));

@@ -127,6 +127,53 @@ pub(super) fn holds_reaches(holds: &HoldsState, from: usize, to: usize) -> bool 
 }
 
 impl Analyzer {
+    // Card 9 (S15): the stored param's cell, as a ghost the lattice can
+    // match. Minted once per (fn, param); the call sites extend its
+    // mint with the argument's aliases so the borrower ghosts chained
+    // through it carry the record's elem face.
+    pub(super) fn param_cell_ghost(&mut self, fn_ptr: NodeId, param: &str) -> usize {
+        let key = (fn_ptr, param.to_string());
+        if let Some(&g) = self.param_cell_ghosts.get(&key) {
+            return g;
+        }
+        let g = self.lattice.row_ghost_next;
+        self.lattice.row_ghost_next += 1;
+        self.lattice.ghost_mints.insert(
+            g,
+            GhostMint {
+                bases: BTreeSet::new(),
+                key: None,
+            },
+        );
+        self.param_cell_ghosts.insert(key, g);
+        g
+    }
+
+    pub(super) fn is_param_cell_ghost(&self, s: usize) -> bool {
+        self.param_cell_ghosts.values().any(|&g| g == s)
+    }
+
+    // Card 9 (S15): the stored param of the current fn's body walk, if
+    // the obj reads or stores through its cell.
+    pub(super) fn stored_param_of(&self, obj: &Expr) -> Option<(NodeId, String)> {
+        let Expr::Identifier { name, .. } = obj else {
+            return None;
+        };
+        let (fn_ptr, is_param) = self
+            .fn_walk
+            .last()
+            .map(|(fp, ps)| (*fp, ps.iter().any(|p| p == name)))?;
+        if !is_param
+            || !self
+                .fn_store_params
+                .get(&fn_ptr)
+                .is_some_and(|s| s.contains(name))
+        {
+            return None;
+        }
+        Some((fn_ptr, name.clone()))
+    }
+
     pub(super) fn proj_node(&self, n: usize) -> Option<usize> {
         if is_ghost(&n) {
             self.lattice.ghost_site.get(&n).copied()

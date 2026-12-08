@@ -243,7 +243,7 @@ impl Analyzer {
             .aliases
             .iter()
             .copied()
-            .filter(|r| !is_root(r))
+            .filter(|r| !is_root(r) && !self.is_param_cell_ghost(*r))
             .collect();
         if !roots.is_empty() {
             let owned: Vec<usize> = roots.iter().copied().filter(|r| !is_ghost(r)).collect();
@@ -393,7 +393,7 @@ impl Analyzer {
             .aliases
             .iter()
             .copied()
-            .filter(|&s| !is_root(&s) && !incoming.contains(&s))
+            .filter(|&s| !is_root(&s) && !incoming.contains(&s) && !self.is_param_cell_ghost(s))
             .collect();
         if died.is_empty() {
             return Ok(());

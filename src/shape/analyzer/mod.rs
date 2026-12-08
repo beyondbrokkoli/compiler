@@ -404,6 +404,13 @@ struct Analyzer {
     fn_params: BTreeMap<NodeId, Vec<String>>,
     fn_store_params: BTreeMap<NodeId, BTreeSet<String>>,
     fn_param_sites: BTreeSet<usize>,
+    // Card 9 (S15): per stored param, the cell ghost whose mint the
+    // call sites feed with the argument's aliases — the ret-read
+    // fiction's twin. The callee's own reads through the param chain
+    // their borrower ghosts through this base, and the param's stores
+    // see the same base in their obj aliases, so the root keep path
+    // finds the callee's own borrowers without any call-site claim.
+    param_cell_ghosts: BTreeMap<(NodeId, String), usize>,
     fn_moved_params: BTreeMap<NodeId, BTreeSet<String>>,
     fn_displace_params: BTreeMap<NodeId, BTreeMap<String, BTreeSet<Option<i64>>>>,
     fn_displace_upvals: BTreeMap<NodeId, BTreeMap<String, BTreeSet<Option<i64>>>>,
@@ -562,6 +569,7 @@ pub fn analyze(ctx: &AnalysisContext<'_>, walk_pins: bool, surface: &Surface) ->
         fn_params: BTreeMap::new(),
         fn_store_params: BTreeMap::new(),
         fn_param_sites: BTreeSet::new(),
+        param_cell_ghosts: BTreeMap::new(),
         fn_moved_params: BTreeMap::new(),
         fn_displace_params: BTreeMap::new(),
         fn_displace_upvals: BTreeMap::new(),
