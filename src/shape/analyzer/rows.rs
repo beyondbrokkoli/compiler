@@ -388,7 +388,7 @@ impl Analyzer {
         key: &Expr,
         obj_sites: &BTreeSet<usize>,
     ) {
-        self.plan_call_kept_displacement(rec, stmt, obj, key);
+        let claimed = self.plan_call_kept_displacement(rec, stmt, obj, key);
         let key_const = const_key_value(key, self.surface.index_base());
         let base_name = get_base_identifier(obj);
         let (borrowers, detached) =
@@ -405,22 +405,40 @@ impl Analyzer {
                     .map(super::facts::Keep::Name)
                     .collect(),
             );
+            // The Name keep is precise: it names the borrower's actual
+            // row, so it covers the displacement whatever key the
+            // runtime hits — any other displaced row is freed keepless.
+            // The slot keep cannot cover a dynamic key (it spares
+            // whatever the runtime displaces; when that is not the
+            // borrower's row, nobody frees it — measured: one
+            // allocation leaked at exit). Record the cover so the
+            // call-site refusal yields. The param route never reaches
+            // here — its shape carries no ghost aliases inside the
+            // callee — so this yield is the upvalue route's alone.
+            if key_const.is_none()
+                && let Some((fn_ptr, name)) = claimed
+            {
+                self.fn_keeps_displace.insert((fn_ptr, name, None));
+            }
         }
     }
 
-    fn plan_call_kept_displacement(&mut self, rec: Gate, stmt: &Stmt, obj: &Expr, key: &Expr) {
+    fn plan_call_kept_displacement(
+        &mut self,
+        rec: Gate,
+        stmt: &Stmt,
+        obj: &Expr,
+        key: &Expr,
+    ) -> Option<(NodeId, String)> {
         let Expr::Identifier { name, .. } = obj else {
-            return;
+            return None;
         };
-        let Some((fn_ptr, is_param)) = self
+        let (fn_ptr, is_param) = self
             .fn_walk
             .last()
-            .map(|(p, ps)| (*p, ps.iter().any(|x| x == name)))
-        else {
-            return;
-        };
+            .map(|(p, ps)| (*p, ps.iter().any(|x| x == name)))?;
         if !rec.on() {
-            return;
+            return None;
         }
         if !is_param
             && !self
@@ -428,8 +446,9 @@ impl Analyzer {
                 .get(&fn_ptr)
                 .is_some_and(|m| m.contains_key(name))
         {
-            return;
+            return None;
         }
+        let claimed = Some((fn_ptr, name.clone()));
         let key_val = const_key_value(key, self.surface.index_base());
         let sole_store = self
             .fn_key_stores
@@ -441,7 +460,15 @@ impl Analyzer {
             .filter(|(f, _)| *f == fn_ptr)
             .copied()
             .collect();
-        let planned = sole_store
+        // The slot keep requires a constant key: it spares whatever row
+        // the runtime key displaces, so a dynamic key can spare a row
+        // nobody holds (the leak) and spare the borrower's row only by
+        // luck. A dynamic-key displacement with a live borrower is
+        // covered either by the precise Name keep (planned in
+        // plan_displacement_keep, which records the yield here) or by
+        // the call-site refusal — never by this keep.
+        let planned = key_val.is_some()
+            && sole_store
             && sites.len() == 1
             && self.call_site_once.contains(&sites[0])
             && self
@@ -464,7 +491,7 @@ impl Analyzer {
                 hits.iter()
                     .any(|(p, _, g2)| p != name && (g2 == g || self.same_row(*g2, *g)))
             }) {
-                return;
+                return claimed;
             }
             self.own
                 .displace_keeps
@@ -473,6 +500,7 @@ impl Analyzer {
                 .insert((fn_ptr, name.clone(), key_val));
             self.lattice.detached_ghosts.extend(detached);
         }
+        claimed
     }
 
     pub(super) fn check_row_ownership(
