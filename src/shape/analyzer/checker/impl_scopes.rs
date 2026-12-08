@@ -161,6 +161,20 @@ impl Checker {
         depth: usize,
     ) -> Result<Ty, Diagnostic> {
         if depth == 0 {
+            // A depth-0 capture stamped inside an expansion must see the
+            // expansion's carried view of the root binding — the
+            // enclosing closure's stamped face — not the per-statement
+            // walk snapshot: the walk runs ahead of the checker, so by
+            // the expansion's line it has already absorbed the nested
+            // bodies' stores into the binding's shape, and a stamp from
+            // that snapshot pins the store's type instead of the
+            // definition-site one. Outside an expansion the frames hold
+            // block locals only, and a depth-0 capture never names one
+            // of those (the walk would have recorded the shadow's own
+            // depth), so the lookup falls through to root unchanged.
+            if let Some(ty) = self.frames_resolve(name) {
+                return Ok(lat.resolve(&ty));
+            }
             return self.var_type_depth0(lat, name);
         }
         if let Some(frame) = self.frames.get(depth - 1)
