@@ -229,7 +229,7 @@ impl Analyzer {
         self.lattice.unknowns.ensure_fn_ret(fn_ptr);
         collect_body_sites(body, &self.lattice.sites, &mut self.fn_body_sites);
         self.fn_params.insert(fn_ptr, params.to_vec());
-        let stored: BTreeSet<String> = collect_stored_bases(body)
+        let stored: BTreeSet<String> = collect_stored_bases(body, params)
             .into_iter()
             .filter(|n| params.contains(n))
             .collect();

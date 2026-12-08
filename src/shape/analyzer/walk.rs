@@ -157,6 +157,37 @@ impl Analyzer {
                     .or_default()
                     .insert(key_val);
             }
+            return;
+        }
+        // Card 10 (S16): the alias-base store — the store rides a local
+        // whose binding carries the stored param's cell ghost, so the
+        // displacement is the param's own and records under the param's
+        // fact. Flow-sensitive: a rebound alias loses the ghost and
+        // records nothing.
+        if let Some(p) = self
+            .resolve(name)
+            .ok()
+            .and_then(|(_, bind)| self.param_cell_ghost_owner(fn_ptr, &bind.aliases))
+        {
+            self.fn_key_stores
+                .entry((fn_ptr, p.clone(), key_val))
+                .or_default()
+                .insert(stmt);
+            if self.walk.arm_depth == 0 {
+                self.fn_displace_params
+                    .entry(fn_ptr)
+                    .or_default()
+                    .entry(p)
+                    .or_default()
+                    .insert(key_val);
+            } else {
+                self.fn_may_displace_params
+                    .entry(fn_ptr)
+                    .or_default()
+                    .entry(p)
+                    .or_default()
+                    .insert(key_val);
+            }
         }
     }
 
@@ -512,6 +543,30 @@ impl Analyzer {
                     let slot = self.walk.scopes[depth].get_mut(name).expect("just checked");
                     slot.shape = bind;
                     slot.prov = prov;
+                    // Card 10 (S16): a param never owns — the rebind's
+                    // incoming record came from outside the body, so its
+                    // real sites are marked borrowed and the body's
+                    // scope-exit free never fires on them.
+                    if let Some((fn_ptr, params)) = self.fn_walk.last()
+                        && params.iter().any(|p| p == name)
+                        && matches!(slot.shape.ty, Tbl(_))
+                    {
+                        let borrowed: BTreeSet<usize> = slot
+                            .shape
+                            .aliases
+                            .iter()
+                            .copied()
+                            .filter(|s| {
+                                !is_root(s) && !is_ghost(s) && !self.fn_body_sites.contains(s)
+                            })
+                            .collect();
+                        if !borrowed.is_empty() {
+                            self.fn_rebind_borrowed_sites
+                                .entry(*fn_ptr)
+                                .or_default()
+                                .extend(borrowed);
+                        }
+                    }
                     for (d, src) in &moved_srcs {
                         self.poison_moved(*d, src);
                     }

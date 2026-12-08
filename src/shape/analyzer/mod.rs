@@ -323,6 +323,11 @@ fn collect_body_sites(stmts: &[Stmt], sites: &BTreeMap<NodeId, usize>, out: &mut
 
 struct StoredBases {
     out: BTreeSet<String>,
+    // Card 10 (S16): direct alias declarations (`local u = t`) — the
+    // stored-param fact follows the chain, because a store through the
+    // alias displaces the param's cell exactly as a store through the
+    // param's own name would.
+    aliases: BTreeMap<String, String>,
 }
 
 impl crate::visit::Visitor for StoredBases {
@@ -342,6 +347,26 @@ impl crate::visit::Visitor for StoredBases {
         crate::visit::walk_expr(self, obj)?;
         crate::visit::walk_expr(self, key)?;
         crate::visit::walk_expr(self, value)
+    }
+
+    fn visit_local_decl(
+        &mut self,
+        names: &[String],
+        exprs: &[Expr],
+        _loc: crate::ast::Loc,
+        _id: NodeId,
+    ) -> Result<(), Self::Break> {
+        for (name, expr) in names.iter().zip(exprs.iter()) {
+            if let Expr::Identifier { name: src, .. } = expr
+                && name != src
+            {
+                self.aliases.insert(name.clone(), src.clone());
+            }
+        }
+        for e in exprs {
+            crate::visit::walk_expr(self, e)?;
+        }
+        Ok(())
     }
 
     fn visit_field(&mut self, _obj: &Expr, _name: &str, _id: NodeId) -> Result<(), Self::Break> {
@@ -371,12 +396,33 @@ fn stmt_base(e: &Expr) -> Option<String> {
     }
 }
 
-fn collect_stored_bases(stmts: &[Stmt]) -> BTreeSet<String> {
+fn collect_stored_bases(stmts: &[Stmt], params: &[String]) -> BTreeSet<String> {
     let mut v = StoredBases {
         out: BTreeSet::new(),
+        aliases: BTreeMap::new(),
     };
     let _ = crate::visit::walk_stmts(&mut v, stmts);
-    v.out
+    // Card 10 (S16): a store whose base rides an alias chain of a param
+    // displaces the param's cell exactly as a store through the param's
+    // own name would — the stored-param fact follows the chain. The
+    // chain is the syntactic view only: the walk-side recording stays
+    // flow-sensitive (a rebound alias loses the cell ghost and records
+    // nothing).
+    let mut stored = v.out.clone();
+    for base in &v.out {
+        let mut cur = base.clone();
+        let mut seen = BTreeSet::from([cur.clone()]);
+        while let Some(src) = v.aliases.get(&cur) {
+            if !seen.insert(src.clone()) {
+                break;
+            }
+            cur = src.clone();
+        }
+        if params.contains(&cur) {
+            stored.insert(cur);
+        }
+    }
+    stored
 }
 
 struct Analyzer {
@@ -404,6 +450,12 @@ struct Analyzer {
     fn_params: BTreeMap<NodeId, Vec<String>>,
     fn_store_params: BTreeMap<NodeId, BTreeSet<String>>,
     fn_param_sites: BTreeSet<usize>,
+    // Card 10 (S16): the real sites a fn's param rebinds brought in
+    // from outside its body — a param never owns, so the body's
+    // scope-exit frees never fire on them (the caller's own binding
+    // death frees the record exactly once). A fresh constructor's site
+    // is the body's own (fn_body_sites) and stays owned.
+    fn_rebind_borrowed_sites: BTreeMap<NodeId, BTreeSet<usize>>,
     // Card 9 (S15): per stored param, the cell ghost whose mint the
     // call sites feed with the argument's aliases — the ret-read
     // fiction's twin. The callee's own reads through the param chain
@@ -569,6 +621,7 @@ pub fn analyze(ctx: &AnalysisContext<'_>, walk_pins: bool, surface: &Surface) ->
         fn_params: BTreeMap::new(),
         fn_store_params: BTreeMap::new(),
         fn_param_sites: BTreeSet::new(),
+        fn_rebind_borrowed_sites: BTreeMap::new(),
         param_cell_ghosts: BTreeMap::new(),
         fn_moved_params: BTreeMap::new(),
         fn_displace_params: BTreeMap::new(),

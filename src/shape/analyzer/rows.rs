@@ -153,6 +153,62 @@ impl Analyzer {
         self.param_cell_ghosts.values().any(|&g| g == s)
     }
 
+    // Card 10 (S16): the site came into this fn through a param rebind
+    // — the caller owns its record, so this fn's scope-exit frees never
+    // fire on it. Root-level scopes see no fn and never filter.
+    pub(super) fn rebind_borrowed_site(&self, site: usize) -> bool {
+        self.fn_walk.last().is_some_and(|(fp, _)| {
+            self.fn_rebind_borrowed_sites
+                .get(fp)
+                .is_some_and(|s| s.contains(&site))
+        })
+    }
+
+    // Card 10 (S16): the param whose cell ghost the binding's aliases
+    // carry — the alias route's reverse lookup, restricted to the
+    // current fn's own ghosts. An alias of a stored param copies the
+    // ghost at its declaration, so a store or read through the alias is
+    // a store or read through the param's cell.
+    pub(super) fn param_cell_ghost_owner(
+        &self,
+        fn_ptr: NodeId,
+        aliases: &BTreeSet<usize>,
+    ) -> Option<String> {
+        for s in aliases {
+            if let Some(p) = self
+                .param_cell_ghosts
+                .iter()
+                .find(|((f, _), g)| *f == fn_ptr && **g == *s)
+                .map(|((_, p), _)| p.clone())
+            {
+                return Some(p);
+            }
+        }
+        None
+    }
+
+    // Card 10 (S16): the param whose cell ghost the obj reads or stores
+    // through — the obj's own name when it IS the param, otherwise the
+    // alias route (the obj's binding carries the ghost).
+    pub(super) fn param_cell_of(&self, obj: &Expr) -> Option<(NodeId, String)> {
+        if let Some((fn_ptr, name)) = self.stored_param_of(obj) {
+            return Some((fn_ptr, name));
+        }
+        let Expr::Identifier { name, .. } = obj else {
+            return None;
+        };
+        let (fn_ptr, is_param) = self
+            .fn_walk
+            .last()
+            .map(|(fp, ps)| (*fp, ps.iter().any(|p| p == name)))?;
+        if is_param {
+            return None;
+        }
+        let (_, bind) = self.resolve(name).ok()?;
+        let p = self.param_cell_ghost_owner(fn_ptr, &bind.aliases)?;
+        Some((fn_ptr, p))
+    }
+
     // Card 9 (S15): the stored param of the current fn's body walk, if
     // the obj reads or stores through its cell.
     pub(super) fn stored_param_of(&self, obj: &Expr) -> Option<(NodeId, String)> {
@@ -487,17 +543,27 @@ impl Analyzer {
         if !rec.on() {
             return None;
         }
-        if !is_param
-            && !self
-                .fn_displace_upvals
-                .get(&fn_ptr)
-                .is_some_and(|m| m.contains_key(name))
-            && !self
-                .fn_may_displace_upvals
-                .get(&fn_ptr)
-                .is_some_and(|m| m.contains_key(name))
-        {
-            return None;
+        // Card 10 (S16): the alias route — the store rides a local whose
+        // binding carries the stored param's cell ghost, so the slot
+        // keep's envelope is the param's own.
+        let mut name = name.clone();
+        if !is_param {
+            match self.param_cell_ghost_owner(fn_ptr, &self.resolve(&name).ok()?.1.aliases) {
+                Some(p) => name = p,
+                None => {
+                    if !self
+                        .fn_displace_upvals
+                        .get(&fn_ptr)
+                        .is_some_and(|m| m.contains_key(&name))
+                        && !self
+                            .fn_may_displace_upvals
+                            .get(&fn_ptr)
+                            .is_some_and(|m| m.contains_key(&name))
+                    {
+                        return None;
+                    }
+                }
+            }
         }
         let claimed = Some((fn_ptr, name.clone()));
         let key_val = const_key_value(key, self.surface.index_base());
@@ -525,7 +591,7 @@ impl Analyzer {
             && self
                 .call_site_borrows
                 .get(&sites[0])
-                .and_then(|m| m.get(name))
+                .and_then(|m| m.get(&name))
                 .is_some_and(|ks| ks.contains(&key_val));
         if planned {
             let hits = self
@@ -535,12 +601,12 @@ impl Analyzer {
                 .unwrap_or_default();
             let detached: Vec<usize> = hits
                 .iter()
-                .filter(|(p, k, _)| p == name && *k == key_val)
+                .filter(|(p, k, _)| p == &name && *k == key_val)
                 .map(|(_, _, g)| *g)
                 .collect();
             if detached.iter().any(|g| {
                 hits.iter()
-                    .any(|(p, _, g2)| p != name && (g2 == g || self.same_row(*g2, *g)))
+                    .any(|(p, _, g2)| p != &name && (g2 == g || self.same_row(*g2, *g)))
             }) {
                 return claimed;
             }
@@ -561,7 +627,18 @@ impl Analyzer {
         shape: &TableShape,
         moved_srcs: &[(usize, String)],
     ) -> Result<(), ShapeError> {
-        let new_ghosts: Vec<usize> = shape.aliases.iter().copied().filter(is_ghost).collect();
+        // Card 10 (S16): the param cell ghost is the cell fiction, not a
+        // row ownership claim — an alias of the stored param carries it
+        // and owns no row through it (the caller owns the record). The
+        // borrower ghosts chained through the cell stay subject to the
+        // law.
+        let new_ghosts: Vec<usize> = shape
+            .aliases
+            .iter()
+            .copied()
+            .filter(is_ghost)
+            .filter(|g| !self.is_param_cell_ghost(*g))
+            .collect();
         if new_ghosts.is_empty() {
             return Ok(());
         }

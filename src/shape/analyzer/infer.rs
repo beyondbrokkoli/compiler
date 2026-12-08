@@ -527,7 +527,7 @@ impl Analyzer {
         // (the record's inner), which is the type of a read through the
         // ROW the cell holds, not of the row itself.
         if field.is_none()
-            && let Some((fn_ptr, name)) = self.stored_param_of(obj)
+            && let Some((fn_ptr, name)) = self.param_cell_of(obj)
         {
             let cell_ty = self
                 .param_cell_ghosts
@@ -586,32 +586,24 @@ impl Analyzer {
         // exists for the cell, the call-site machinery owns the row's
         // release (the slot keep's hits), and a second borrower's
         // release would free the row under it.
-        let claim_covers_param = match obj {
-            Expr::Identifier { name, .. } if field.is_none() => {
-                let frame = self
-                    .fn_walk
-                    .last()
-                    .map(|(fp, ps)| (*fp, ps.iter().any(|p| p == name)));
-                if let Some((fn_ptr, is_param)) = frame {
-                    is_param
-                        && self
-                            .fn_store_params
-                            .get(&fn_ptr)
-                            .is_some_and(|s| s.contains(name))
-                        && {
-                            let key_val = match &const_key {
-                                Some(GhostKey::Int(i)) => Some(*i),
-                                _ => None,
-                            };
-                            self.call_site_borrows.iter().any(|((f, _), m)| {
-                                *f == fn_ptr && m.get(name).is_some_and(|ks| ks.contains(&key_val))
-                            })
-                        }
-                } else {
-                    false
+        // Card 10 (S16): the gate rides param_cell_of, so the alias
+        // route (a read through an alias of the stored param) is gated
+        // exactly like the direct read.
+        let claim_covers_param = if field.is_none() {
+            match self.param_cell_of(obj) {
+                Some((fn_ptr, name)) => {
+                    let key_val = match &const_key {
+                        Some(GhostKey::Int(i)) => Some(*i),
+                        _ => None,
+                    };
+                    self.call_site_borrows.iter().any(|((f, _), m)| {
+                        *f == fn_ptr && m.get(&name).is_some_and(|ks| ks.contains(&key_val))
+                    })
                 }
+                None => false,
             }
-            _ => false,
+        } else {
+            false
         };
         let aliases = if lineage.is_empty()
             || value_kind(&r)

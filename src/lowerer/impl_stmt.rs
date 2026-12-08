@@ -679,38 +679,68 @@ impl<'a> IrLowerer<'a> {
                     .get(&stmt.id())
                     .cloned()
                     .unwrap_or_default();
-                if (!keep_frees.is_empty() || !keep_temps.is_empty())
-                    && let Ok(keep) = ptr_of(val_reg)
-                {
+                // Card 10 (S16): the escape keep exists only when the
+                // return carries a row. A scalar return escapes nothing,
+                // so the keep-frees fire with their own planned keeps
+                // alone (and the detached releases as they are) — ptr_of
+                // panics on a scalar repr, so the gate reads the variant
+                // instead of bridging through it. keep_temps is planned
+                // only for a Tbl/Pending return face, so its loop rides
+                // the escape keep's presence.
+                let escape = match &val_reg {
+                    crate::ir::AnyReg::Ptr(r) => Some(*r),
+                    _ => None,
+                };
+                if !keep_frees.is_empty() {
                     for f in &keep_frees {
                         let carrier = self.read_var(&f.carrier)?;
                         let table = ptr_of(carrier.reg)?;
-                        if table.id == keep.id {
+                        if escape.is_some_and(|k| table.id == k.id) {
                             continue;
                         }
                         if f.detached {
-                            if carrier.cell.is_none() {
-                                self.emit(bridges::table_free_detached(table));
-                            }
+                            // Card 10 (S16): the release fires through the
+                            // unboxed row even when the carrier is a cell —
+                            // the cell's own death lane lowers after the
+                            // return's jump (unreachable on a body that ends
+                            // in a return), so trusting it leaks the row.
+                            // The paths are disjoint (the fallthrough rides
+                            // the scope-exit lane), and a release of an
+                            // un-detached row no-ops at the runtime.
+                            self.emit(bridges::table_free_detached(table));
                             continue;
                         }
-                        let mut keeps = vec![keep];
+                        let mut keeps: Vec<Reg<Ptr>> = escape.iter().copied().collect();
                         keeps.extend(self.resolve_keeps(&f.keeps)?);
                         keeps.sort_unstable_by_key(|k| k.id);
                         keeps.dedup_by_key(|k| k.id);
                         if keeps.iter().any(|k| k.id == table.id) {
                             continue;
                         }
-                        self.emit(bridges::table_free_except(table, keeps));
+                        if keeps.is_empty() {
+                            self.emit(bridges::table_free(table));
+                        } else {
+                            self.emit(bridges::table_free_except(table, keeps));
+                        }
                     }
+                }
+                if !keep_temps.is_empty() {
                     let mut regs: Vec<Reg<Ptr>> = keep_temps
                         .iter()
                         .filter_map(|site| self.handles.site_regs.get(site).map(|(reg, _)| *reg))
                         .collect();
                     regs.sort_unstable_by_key(|reg| reg.id);
                     regs.dedup_by_key(|reg| reg.id);
-                    for reg in regs.into_iter().rev() {
-                        self.emit(bridges::table_free_except(reg, vec![keep]));
+                    if let Some(keep) = escape {
+                        for reg in regs.into_iter().rev() {
+                            self.emit(bridges::table_free_except(reg, vec![keep]));
+                        }
+                    } else {
+                        // a scalar return escapes no temp: the return
+                        // path's construction temps free plain
+                        for reg in regs.into_iter().rev() {
+                            self.emit(bridges::table_free(reg));
+                        }
                     }
                 }
                 let frees = self

@@ -52,6 +52,11 @@ impl Analyzer {
                 .iter()
                 .copied()
                 .filter(|site| !is_root(site) && !self.is_param_cell_ghost(*site))
+                // Card 10 (S16): a param never owns — the real sites a
+                // param rebind brought in from outside the body are the
+                // caller's; the body's scope-exit free never fires on
+                // them.
+                .filter(|site| !self.rebind_borrowed_site(*site))
                 .collect();
             if roots.is_empty() {
                 continue;
