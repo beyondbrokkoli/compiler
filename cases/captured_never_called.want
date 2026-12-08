@@ -1,0 +1,10 @@
+# Card 5 · S9.7b — a closure never called. The double free is exit
+# work only: g captures y and never runs, and the cell still claims
+# the row the housing's tree frees. No call site, no store — the
+# boxing alone is the defect. The Luas print 2 (x[1][0]); alm prints
+# 2 and dies the same exit fatal on all 34 lanes.
+alm: accept
+exe: fatal /alm fatal: DOUBLE FREE of AlmTable header/
+pair: agree
+lua54: out /2/
+luajit: out /2/

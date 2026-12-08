@@ -1,0 +1,14 @@
+# Card 5 · S9.7b — a captured param set to nil. f's param p holds
+# x[0]'s row and is captured by g (the cell claims the row); the
+# double free is the capture boxing alone — the audit's captured-param
+# member without the nil store prints 1 and dies the identical exit
+# fatal. Here `p = nil` nils the cell's slot first, so g()'s read
+# through the nil'd cell answers 0 under the default surface's
+# zero-render law; alm prints 0 and dies the exit double free on all
+# 34 lanes. The Luas fail at the nil'd upvalue instead, so the oracle
+# is declared lua-fails and each Lua pins its own failure wording.
+alm: accept
+exe: fatal /alm fatal: DOUBLE FREE of AlmTable header/
+oracle: lua-fails
+lua54: fails /attempt to index a nil value %(upvalue 'p'%)/
+luajit: fails /attempt to index upvalue 'p' %(a nil value%)/

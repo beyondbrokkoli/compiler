@@ -1,0 +1,13 @@
+# Card 5 · S9.7b — the dot-source borrower, the family's sixth member
+# pinned. y borrows the row x.n holds through the Field read; g
+# captures y; the housing's tree and the captured cell's owning walk
+# free the same row at exit. The fatal is kind-and-prefix pinned (the
+# raw line carries the ASLR pointer and tcache bytes, trimmed like
+# captured_borrower_double_free's); it holds on all 34 lanes — the
+# boxing rides the captured binding, not a toggle. The Luas run the
+# program to completion (GC owns the row once) and print 1.
+alm: accept
+exe: fatal /alm fatal: DOUBLE FREE of AlmTable header/
+pair: agree
+lua54: out /1/
+luajit: out /1/

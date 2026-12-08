@@ -1,0 +1,14 @@
+# Card 5 · S9.7b — a captured owner rebound to another owner's table.
+# y owns {3, 4} and is captured; the rebind y = x[0] stores a row that
+# x's housing tree still owns into the cell, and the cell's owning
+# walk frees it at exit after x's tree did. Two neighbors measured
+# clean at HEAD and recorded for Card 6: the whole-housing move
+# (y = x) transfers ownership (x's free is dropped as possibly-moved),
+# and a fresh-ctor rebind (y = {{9},{8}}) displaces exactly once. The
+# defect needs the borrowed row. Luas print 1; alm prints 1 and dies
+# the double free on all 34 lanes.
+alm: accept
+exe: fatal /alm fatal: DOUBLE FREE of AlmTable header/
+pair: agree
+lua54: out /1/
+luajit: out /1/

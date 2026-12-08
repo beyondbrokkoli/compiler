@@ -1,0 +1,12 @@
+# Card 5 · S9.7b — a store through the captured borrower. y borrows
+# x[0], itself a housing of rows; g captures y and y[0] = {9} inside
+# the closure displaces the row {1}, which x's housing tree frees
+# again at exit. The store-side member: the displacement runs through
+# the captured cell's slot, so the release planning never sees the
+# housing's co-claim. Luas print 9 and exit clean; alm prints 9 and
+# dies the double free on all 34 lanes.
+alm: accept
+exe: fatal /alm fatal: DOUBLE FREE of AlmTable header/
+pair: agree
+lua54: out /9/
+luajit: out /9/

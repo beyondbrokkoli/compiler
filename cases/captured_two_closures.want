@@ -1,0 +1,10 @@
+# Card 5 · S9.7b — two closures sharing the borrower. g and h each box
+# y into their own cell, so the row is claimed twice over; the exit
+# frees land twice. The Luas print "1\tnil" (y[1] was never written —
+# slot 1 of {1} is nil) and exit clean; alm prints the same line and
+# dies the double free on all 34 lanes.
+alm: accept
+exe: fatal /alm fatal: DOUBLE FREE of AlmTable header/
+pair: agree
+lua54: out /1	nil/
+luajit: out /1	nil/
