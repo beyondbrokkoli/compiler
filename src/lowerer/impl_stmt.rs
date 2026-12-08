@@ -156,6 +156,60 @@ impl<'a> IrLowerer<'a> {
                             self.emit_arm_free(e)?;
                         }
                     }
+                    // Card 4b (S11.2): the cell route. The walk's
+                    // drop_reference plans the nil store's release wherever
+                    // the binding lives — the root lanes above free the
+                    // housing directly, but a captured binding stores
+                    // through its cell. An owning cell's row-face store
+                    // reclaims the displaced housing keepless: a live
+                    // borrower's row dies the released-row fatal, so the
+                    // free fact's keeps ride the store (table_set_keep —
+                    // the runtime spares them while reclaiming). A
+                    // non-owning cell reclaims nothing at the runtime, so
+                    // the planned free fires here, unboxed through the
+                    // cell's slot — the same lane Card 6 built for the
+                    // rebind; without it a call-initialized capture leaks
+                    // its housing (keepless) or strands it behind a
+                    // borrower. With no free fact (a borrower's nil store,
+                    // a captured param) nothing is owned here and the
+                    // plain store stands.
+                    if let Some(cell) = local.cell
+                        && matches!(local.ty, Ty::Tbl(_))
+                        && self.shape.is_free(stmt)
+                    {
+                        let keep_regs = self
+                            .shape
+                            .free_keeps
+                            .get(&stmt.id())
+                            .map(|ks| self.resolve_keeps(ks))
+                            .transpose()?
+                            .unwrap_or_default();
+                        if local.cell_owns {
+                            if !keep_regs.is_empty() {
+                                let null_reg = self.next_reg();
+                                self.emit(bridges::load_null(Reg::new(null_reg)));
+                                let idx = self.next_reg();
+                                self.emit(bridges::load_int(Reg::new(idx), 0));
+                                self.table_set_keep(
+                                    cell,
+                                    TableKey::Int(Reg::new(idx)),
+                                    AnyReg::Ptr(Reg::new(null_reg)),
+                                    &local.ty,
+                                    keep_regs,
+                                )?;
+                                return Ok(());
+                            }
+                        } else {
+                            let row = self.unbox_cell_row(ptr_of(local.reg)?, &local.ty)?;
+                            if !keep_regs.iter().any(|k| k.id == row.id) {
+                                if keep_regs.is_empty() {
+                                    self.emit(bridges::table_free(row));
+                                } else {
+                                    self.emit(bridges::table_free_except(row, keep_regs));
+                                }
+                            }
+                        }
+                    }
                     let null_reg = self.next_reg();
                     self.emit(bridges::load_null(Reg::new(null_reg)));
                     self.update_var(
