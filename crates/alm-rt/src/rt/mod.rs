@@ -6,7 +6,7 @@ use std::sync::{Once, OnceLock};
 pub use alm_abi::*;
 
 pub mod any;
-pub mod coro;
+pub mod async_rt;
 pub mod exec;
 pub mod ffi;
 pub mod print_guard;
@@ -130,7 +130,7 @@ macro_rules! alm_fatal {
 pub(crate) use alm_fatal;
 
 pub use any::*;
-pub use coro::*;
+pub use async_rt::*;
 pub use exec::*;
 pub use ffi::*;
 pub use print_guard::*;

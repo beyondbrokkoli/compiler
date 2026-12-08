@@ -309,7 +309,7 @@ pub(crate) unsafe fn free_tbl(t: *mut AlmTable, keeps: &[*mut AlmTable]) {
     //
     // The oracle's switch, measured: the operating leak oracle is
     // exit_report (alm_tenant.c), installed by install_exit_report on
-    // the first successful vx_exec_register — not alm_tbl_new's
+    // the first successful alm_async_exec_register — not alm_tbl_new's
     // `id == -1` atexit(alm_leak_check), which is the
     // registration-failed path (cards.md Card 2 named that line; the
     // correction is measured — an exe run registers as slot 0).

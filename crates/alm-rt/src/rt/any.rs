@@ -106,7 +106,7 @@ pub extern "C" fn alm_any_from_int(v: i64) -> u64 {
     if ((v << 16) >> 16) == v {
         (v as u64) & ALM_CELL_PAYLOAD
     } else {
-        let p = unsafe { vx_bigint_intern(v) };
+        let p = unsafe { alm_async_bigint_intern(v) };
         if p.is_null() {
             alm_fatal!("alm fatal: bigint intern failed — the value pool could not grow");
         }

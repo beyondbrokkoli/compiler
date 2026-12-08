@@ -1,13 +1,13 @@
 
 #include "state_types.c"
 
-EXPORT void vx_init_mailbox(void) {
+EXPORT void alm_async_init_mailbox(void) {
     atomic_init(&g_engine.mailbox.ready_index,  0);
     atomic_init(&g_engine.mailbox.is_running,   1);
     atomic_init(&g_engine.mailbox.lua_finished,  0);
     atomic_init(&g_engine.mailbox.active_window, 0);
 
-    for (int i = 0; i < VX_MAX_WINDOWS; i++) {
+    for (int i = 0; i < ALM_ASYNC_MAX_WINDOWS; i++) {
         atomic_init(&g_engine.mailbox.tenants[i].vk_instance,    NULL);
         atomic_init(&g_engine.mailbox.tenants[i].vk_surface,     NULL);
         atomic_init(&g_engine.mailbox.tenants[i].glfw_cmd,       OS_CMD_IDLE);
@@ -37,7 +37,7 @@ EXPORT void vx_init_mailbox(void) {
     }
 
     atomic_init(&g_ring.locked_mask, 0);
-    for (int i = 0; i < VX_MAX_WINDOWS; i++) {
+    for (int i = 0; i < ALM_ASYNC_MAX_WINDOWS; i++) {
         atomic_init(&g_ring.ready_idx[i], -1);
         atomic_init(&g_ring.local_read[i], -1);
         for (int f = 0; f < 10; f++) {

@@ -9,7 +9,7 @@ fn build_async_core() {
         "ring_stream.c",
         "mailbox_accessors.c",
         "alm_tenant.c",
-        "alm_coro.c",
+        "alm_async.c",
         "str_pool.c",
         "bigint_pool.c",
     ];

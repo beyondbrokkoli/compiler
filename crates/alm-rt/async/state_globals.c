@@ -4,4 +4,4 @@
 EngineState  g_engine;
 RenderRing   g_ring;
 ExecRegistry g_execs;
-CoroRegistry g_coros;
+AsyncRegistry g_async_slots;

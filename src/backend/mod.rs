@@ -9,7 +9,7 @@ use crate::diag::Diagnostic;
 use crate::ir::{DbgBind, EntryKind, Instr, IrProgram, PackRegs, PhiRegs, Terminator};
 use crate::shape::Ty;
 use debug::{DebugMeta, attach_dbg, flush_binds, llvm_bytes};
-use decls::{ANCHOR_GAPS, CORO, PRINTS, SymId, Used, decl};
+use decls::{ANCHOR_GAPS, ASYNC, PRINTS, SymId, Used, decl};
 use ops::{cmp_regs, emit_phi, floor_div_regs, math_regs, mod_regs, neg_regs};
 use seams::{assert_labels_closed, plan_seams};
 use std::collections::HashMap;
@@ -408,9 +408,9 @@ pub fn generate_llvm_ir(program: &IrProgram) -> Result<String, Vec<Diagnostic>> 
                     code.push_str(&format!("  %v{} = call i64 @sys_exec_count()\n", target.id));
                 }
                 Instr::AsyncCreate { target, lib } => {
-                    decls.need_all(&CORO);
+                    decls.need_all(&ASYNC);
                     code.push_str(&format!(
-                        "  %v{} = call i64 @alm_coro_create(ptr %v{})\n",
+                        "  %v{} = call i64 @alm_async_create(ptr %v{})\n",
                         target.id, lib.id
                     ));
                 }
@@ -419,30 +419,30 @@ pub fn generate_llvm_ir(program: &IrProgram) -> Result<String, Vec<Diagnostic>> 
                     handle,
                     args,
                 } => {
-                    decls.need_all(&CORO);
+                    decls.need_all(&ASYNC);
                     code.push_str(&format!(
-                        "  %v{} = call i64 @alm_coro_resume(i64 %v{}, ptr %v{})\n",
+                        "  %v{} = call i64 @alm_async_resume(i64 %v{}, ptr %v{})\n",
                         target.id, handle.id, args.id
                     ));
                 }
                 Instr::AsyncYield { target, value } => {
-                    decls.need_all(&CORO);
+                    decls.need_all(&ASYNC);
                     code.push_str(&format!(
-                        "  %v{} = call i64 @alm_coro_yield(i64 %v{})\n",
+                        "  %v{} = call i64 @alm_async_yield(i64 %v{})\n",
                         target.id, value.id
                     ));
                 }
                 Instr::AsyncStatus { target, handle } => {
-                    decls.need_all(&CORO);
+                    decls.need_all(&ASYNC);
                     code.push_str(&format!(
-                        "  %v{} = call ptr @alm_coro_status(i64 %v{})\n",
+                        "  %v{} = call ptr @alm_async_status(i64 %v{})\n",
                         target.id, handle.id
                     ));
                 }
                 Instr::AsyncClose { target, handle } => {
-                    decls.need_all(&CORO);
+                    decls.need_all(&ASYNC);
                     code.push_str(&format!(
-                        "  %v{} = call i64 @alm_coro_close(i64 %v{})\n",
+                        "  %v{} = call i64 @alm_async_close(i64 %v{})\n",
                         target.id, handle.id
                     ));
                 }

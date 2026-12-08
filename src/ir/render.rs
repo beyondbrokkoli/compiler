@@ -421,7 +421,7 @@ fn write_instr(
             let _ = writeln!(out, "  %v{} = sys-exec-count", target.id);
         }
         Instr::AsyncCreate { target, lib } => {
-            let _ = writeln!(out, "  %v{} = coro-create %v{}", target.id, lib.id);
+            let _ = writeln!(out, "  %v{} = async-create %v{}", target.id, lib.id);
         }
         Instr::AsyncResume {
             target,
@@ -430,18 +430,18 @@ fn write_instr(
         } => {
             let _ = writeln!(
                 out,
-                "  %v{} = coro-resume %v{} %v{}",
+                "  %v{} = async-resume %v{} %v{}",
                 target.id, handle.id, args.id
             );
         }
         Instr::AsyncYield { target, value } => {
-            let _ = writeln!(out, "  %v{} = coro-yield %v{}", target.id, value.id);
+            let _ = writeln!(out, "  %v{} = async-yield %v{}", target.id, value.id);
         }
         Instr::AsyncStatus { target, handle } => {
-            let _ = writeln!(out, "  %v{} = coro-status %v{}", target.id, handle.id);
+            let _ = writeln!(out, "  %v{} = async-status %v{}", target.id, handle.id);
         }
         Instr::AsyncClose { target, handle } => {
-            let _ = writeln!(out, "  %v{} = coro-close %v{}", target.id, handle.id);
+            let _ = writeln!(out, "  %v{} = async-close %v{}", target.id, handle.id);
         }
         Instr::FfiLoad { target, path } => {
             let _ = writeln!(out, "  %v{} = ffi-load %v{}", target.id, path.id);

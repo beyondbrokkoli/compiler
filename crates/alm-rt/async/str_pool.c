@@ -5,7 +5,7 @@
 
 #include "sys_sync.h"
 
-void vx_spin_wait(int* spin_count);
+void alm_async_spin_wait(int* spin_count);
 
 #define STR_KEY_TAG   ((int64_t)INT64_MIN)
 #define STR_POOL_BUCKETS 4096
@@ -40,7 +40,7 @@ static const uint8_t* pool_intern(const uint8_t* s, size_t len) {
     }
     int spin = 0;
     while (TAS(pool_lock)) {
-        vx_spin_wait(&spin);
+        alm_async_spin_wait(&spin);
     }
     uint64_t h = fnv1a_64(s, len);
     StrNode** bucket = &pool_buckets[h % STR_POOL_BUCKETS];
@@ -78,14 +78,14 @@ static const uint8_t* pool_intern(const uint8_t* s, size_t len) {
     return (const uint8_t*)block + 8;
 }
 
-EXPORT const uint8_t* vx_str_intern(const uint8_t* s, size_t len) {
+EXPORT const uint8_t* alm_async_str_intern(const uint8_t* s, size_t len) {
     if (!s) {
         return NULL;
     }
     return pool_intern(s, len);
 }
 
-EXPORT void vx_str_register(const uint8_t** strtab, int64_t n) {
+EXPORT void alm_async_str_register(const uint8_t** strtab, int64_t n) {
     for (int64_t i = 0; i < n; i++) {
         const uint8_t* lit = strtab[i];
         if (lit) {

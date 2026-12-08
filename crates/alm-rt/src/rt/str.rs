@@ -13,7 +13,7 @@ pub unsafe extern "C" fn alm_str_len(val: *const u8) -> i64 {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn alm_str_register(ptrs: *const *const u8, n: usize) {
-    unsafe { vx_str_register(ptrs as *mut *const u8, n) };
+    unsafe { alm_async_str_register(ptrs as *mut *const u8, n) };
 }
 
 #[unsafe(no_mangle)]
@@ -98,7 +98,7 @@ pub unsafe extern "C" fn alm_str_intern(s: *const u8, len: usize) -> *const u8 {
     }
     #[cfg(not(miri))]
     unsafe {
-        vx_str_intern(s, len)
+        alm_async_str_intern(s, len)
     }
 }
 

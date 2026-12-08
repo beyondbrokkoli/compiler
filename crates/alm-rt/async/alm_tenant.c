@@ -14,32 +14,32 @@ static void ensure_init(void) {
     if (L_R(g_async_init) == 2) return;
     int expected = 0;
     if (CXS(g_async_init, expected, 1)) {
-        vx_init_mailbox();
-        for (int i = 0; i < VX_EXEC_MAX; i++) {
-            atomic_init(&g_execs.slots[i].state, VX_EXEC_EMPTY);
+        alm_async_init_mailbox();
+        for (int i = 0; i < ALM_ASYNC_EXEC_MAX; i++) {
+            atomic_init(&g_execs.slots[i].state, ALM_ASYNC_EXEC_EMPTY);
             atomic_init(&g_execs.slots[i].flags, 0);
             atomic_init(&g_execs.slots[i].census_live, 0);
             atomic_init(&g_execs.slots[i].census_total, 0);
             g_execs.slots[i].name[0] = '\0';
         }
-        atomic_init(&g_coros.shutdown, 0);
-        for (int i = 0; i < VX_CORO_MAX; i++) {
-            atomic_init(&g_coros.slots[i].state, VX_CORO_EMPTY);
-            atomic_init(&g_coros.slots[i].thread_done, 0);
-            atomic_init(&g_coros.slots[i].joined, 0);
-            atomic_init(&g_coros.slots[i].in_a, 0);
-            atomic_init(&g_coros.slots[i].in_b, 0);
-            atomic_init(&g_coros.slots[i].in_c, 0);
-            atomic_init(&g_coros.slots[i].yield_seq, 0);
+        atomic_init(&g_async_slots.shutdown, 0);
+        for (int i = 0; i < ALM_ASYNC_SLOT_MAX; i++) {
+            atomic_init(&g_async_slots.slots[i].state, ALM_ASYNC_SLOT_EMPTY);
+            atomic_init(&g_async_slots.slots[i].thread_done, 0);
+            atomic_init(&g_async_slots.slots[i].joined, 0);
+            atomic_init(&g_async_slots.slots[i].in_a, 0);
+            atomic_init(&g_async_slots.slots[i].in_b, 0);
+            atomic_init(&g_async_slots.slots[i].in_c, 0);
+            atomic_init(&g_async_slots.slots[i].yield_seq, 0);
         }
         S(g_async_init, 2);
     } else {
         int spin = 0;
-        while (L(g_async_init) != 2) vx_spin_wait(&spin);
+        while (L(g_async_init) != 2) alm_async_spin_wait(&spin);
     }
 }
 
-EXPORT void vx_async_ready(void) {
+EXPORT void alm_async_ready(void) {
     ensure_init();
 }
 
@@ -50,14 +50,14 @@ static void alm_async_ctor(void) {
 
 
 static void exit_report(void) {
-    vx_coro_quiesce();
+    alm_async_slot_quiesce();
     if (getenv("ALM_RT_DUMP")) {
-        vx_exec_dump();
+        alm_async_exec_dump();
     }
     int64_t leaked = 0;
-    for (int i = 0; i < VX_EXEC_MAX; i++) {
+    for (int i = 0; i < ALM_ASYNC_EXEC_MAX; i++) {
         ExecSlot* s = &g_execs.slots[i];
-        if (L(s->state) == VX_EXEC_EMPTY) continue;
+        if (L(s->state) == ALM_ASYNC_EXEC_EMPTY) continue;
         leaked += L_R(s->census_live);
     }
     if (leaked > 0) {
@@ -74,23 +74,23 @@ static void install_exit_report(void) {
 }
 
 
-EXPORT int32_t vx_exec_register(const char* name, uint32_t flags) {
+EXPORT int32_t alm_async_exec_register(const char* name, uint32_t flags) {
     ensure_init();
-    for (int i = 0; i < VX_EXEC_MAX; i++) {
+    for (int i = 0; i < ALM_ASYNC_EXEC_MAX; i++) {
         _Atomic uint32_t* st = &g_execs.slots[i].state;
-        uint32_t expected = VX_EXEC_EMPTY;
-        if (CXS(*st, expected, VX_EXEC_BOOTING)) {
+        uint32_t expected = ALM_ASYNC_EXEC_EMPTY;
+        if (CXS(*st, expected, ALM_ASYNC_EXEC_BOOTING)) {
             ExecSlot* s = &g_execs.slots[i];
             const char* src = name ? name : "?";
             size_t n = 0;
-            for (; n < VX_EXEC_NAME_MAX - 1 && src[n] != '\0'; n++) {
+            for (; n < ALM_ASYNC_EXEC_NAME_MAX - 1 && src[n] != '\0'; n++) {
                 s->name[n] = src[n];
             }
             s->name[n] = '\0';
             S_R(s->flags, flags);
             S_R(s->census_live, 0);
             S_R(s->census_total, 0);
-            S(*st, VX_EXEC_RUNNING);
+            S(*st, ALM_ASYNC_EXEC_RUNNING);
             install_exit_report();
             return (int32_t)i;
         }
@@ -98,54 +98,54 @@ EXPORT int32_t vx_exec_register(const char* name, uint32_t flags) {
     return -1;
 }
 
-EXPORT const char* vx_exec_name(int32_t id) {
-    if (id < 0 || id >= VX_EXEC_MAX) return "";
-    if (L(g_execs.slots[id].state) == VX_EXEC_EMPTY) return "";
+EXPORT const char* alm_async_exec_name(int32_t id) {
+    if (id < 0 || id >= ALM_ASYNC_EXEC_MAX) return "";
+    if (L(g_execs.slots[id].state) == ALM_ASYNC_EXEC_EMPTY) return "";
     return g_execs.slots[id].name;
 }
 
-EXPORT uint32_t vx_exec_state_get(int32_t id) {
-    if (id < 0 || id >= VX_EXEC_MAX) return VX_EXEC_EMPTY;
+EXPORT uint32_t alm_async_exec_state_get(int32_t id) {
+    if (id < 0 || id >= ALM_ASYNC_EXEC_MAX) return ALM_ASYNC_EXEC_EMPTY;
     return L(g_execs.slots[id].state);
 }
 
-EXPORT void vx_exec_state_set(int32_t id, uint32_t state) {
-    if (id < 0 || id >= VX_EXEC_MAX) return;
-    if (state < VX_EXEC_BOOTING || state > VX_EXEC_FAILED) return;
+EXPORT void alm_async_exec_state_set(int32_t id, uint32_t state) {
+    if (id < 0 || id >= ALM_ASYNC_EXEC_MAX) return;
+    if (state < ALM_ASYNC_EXEC_BOOTING || state > ALM_ASYNC_EXEC_FAILED) return;
     S(g_execs.slots[id].state, state);
 }
 
-EXPORT uint32_t vx_exec_flags_get(int32_t id) {
-    if (id < 0 || id >= VX_EXEC_MAX) return 0;
+EXPORT uint32_t alm_async_exec_flags_get(int32_t id) {
+    if (id < 0 || id >= ALM_ASYNC_EXEC_MAX) return 0;
     return L_R(g_execs.slots[id].flags);
 }
 
-EXPORT void vx_exec_census_set(int32_t id, int64_t live, int64_t total) {
-    if (id < 0 || id >= VX_EXEC_MAX) return;
+EXPORT void alm_async_exec_census_set(int32_t id, int64_t live, int64_t total) {
+    if (id < 0 || id >= ALM_ASYNC_EXEC_MAX) return;
     S_R(g_execs.slots[id].census_live, live);
     S_R(g_execs.slots[id].census_total, total);
 }
 
-EXPORT int32_t vx_exec_count(void) {
+EXPORT int32_t alm_async_exec_count(void) {
     ensure_init();
     int32_t n = 0;
-    for (int i = 0; i < VX_EXEC_MAX; i++) {
-        if (L(g_execs.slots[i].state) != VX_EXEC_EMPTY) n++;
+    for (int i = 0; i < ALM_ASYNC_EXEC_MAX; i++) {
+        if (L(g_execs.slots[i].state) != ALM_ASYNC_EXEC_EMPTY) n++;
     }
     return n;
 }
 
-EXPORT void vx_exec_dump(void) {
+EXPORT void alm_async_exec_dump(void) {
     ensure_init();
     static const char* words[] = {
         "EMPTY", "BOOTING", "RUNNING", "FINISHED", "FAILED",
     };
     fprintf(stderr, "--- ALM EXEC REGISTRY (%d registered) ---\n",
-            (int)vx_exec_count());
-    for (int i = 0; i < VX_EXEC_MAX; i++) {
+            (int)alm_async_exec_count());
+    for (int i = 0; i < ALM_ASYNC_EXEC_MAX; i++) {
         uint32_t st = L(g_execs.slots[i].state);
-        if (st == VX_EXEC_EMPTY) continue;
-        const char* w = (st <= VX_EXEC_FAILED) ? words[st] : "?";
+        if (st == ALM_ASYNC_EXEC_EMPTY) continue;
+        const char* w = (st <= ALM_ASYNC_EXEC_FAILED) ? words[st] : "?";
         fprintf(stderr,
                 "  exec[%d] %-24s state=%-8s flags=0x%x live=%lld total=%lld\n",
                 i, g_execs.slots[i].name, w, L_R(g_execs.slots[i].flags),

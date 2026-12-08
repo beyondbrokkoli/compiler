@@ -47,11 +47,11 @@ runtime_symbols! {
     StrToNumber => "alm_str_tonumber" => "declare i64 @alm_str_tonumber(ptr)",
     SysAllocCount => "sys_alloc_count" => "declare i64 @sys_alloc_count()",
     SysExecCount => "sys_exec_count" => "declare i64 @sys_exec_count()",
-    CoroCreate => "alm_coro_create" => "declare i64 @alm_coro_create(ptr)",
-    CoroResume => "alm_coro_resume" => "declare i64 @alm_coro_resume(i64, ptr)",
-    CoroYield => "alm_coro_yield" => "declare i64 @alm_coro_yield(i64)",
-    CoroStatus => "alm_coro_status" => "declare ptr @alm_coro_status(i64)",
-    CoroClose => "alm_coro_close" => "declare i64 @alm_coro_close(i64)",
+    AsyncCreate => "alm_async_create" => "declare i64 @alm_async_create(ptr)",
+    AsyncResume => "alm_async_resume" => "declare i64 @alm_async_resume(i64, ptr)",
+    AsyncYield => "alm_async_yield" => "declare i64 @alm_async_yield(i64)",
+    AsyncStatus => "alm_async_status" => "declare ptr @alm_async_status(i64)",
+    AsyncClose => "alm_async_close" => "declare i64 @alm_async_close(i64)",
     FfiLoad => "alm_ffi_load" => "declare ptr @alm_ffi_load(ptr)",
     FfiArgKind => "alm_ffi_arg_kind" => "declare i64 @alm_ffi_arg_kind(ptr)",
     FfiCall => "alm_ffi_call" => "declare void @alm_ffi_call(ptr, ptr, ptr)",
@@ -82,12 +82,12 @@ const _: () = assert!(RT_ABI.len() == SymId::ALL.len());
 
 const HEAD: usize = SymId::StrIntern as usize;
 
-pub const CORO: [SymId; 5] = [
-    SymId::CoroCreate,
-    SymId::CoroResume,
-    SymId::CoroYield,
-    SymId::CoroStatus,
-    SymId::CoroClose,
+pub const ASYNC: [SymId; 5] = [
+    SymId::AsyncCreate,
+    SymId::AsyncResume,
+    SymId::AsyncYield,
+    SymId::AsyncStatus,
+    SymId::AsyncClose,
 ];
 
 pub const ANCHOR_GAPS: [SymId; 4] = [SymId::TblNew, SymId::TblSet, SymId::TblGet, SymId::TblFree];

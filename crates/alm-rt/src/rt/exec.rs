@@ -7,20 +7,20 @@ use super::*;
 
 #[cfg_attr(miri, allow(dead_code))]
 unsafe extern "C" {
-    pub(crate) fn vx_str_intern(s: *const u8, len: usize) -> *const u8;
-    pub(crate) fn vx_bigint_intern(v: i64) -> *const i64;
-    pub(crate) fn vx_str_register(strtab: *mut *const u8, n: usize);
-    pub(crate) fn vx_exec_register(name: *const i8, flags: u32) -> i32;
-    pub(crate) fn vx_exec_census_set(id: i32, live: i64, total: i64);
-    pub(crate) fn vx_exec_state_set(id: i32, state: u32);
-    pub(crate) fn vx_exec_count() -> i32;
-    pub(crate) fn vx_coro_create(lib: *mut c_void) -> i32;
-    pub(crate) fn vx_coro_send(id: i32, in_kind: u32, a: u64, b: u64, c: u64);
-    pub(crate) fn vx_coro_start(id: i32) -> i32;
-    pub(crate) fn vx_coro_pull(id: i32, done: *mut i32) -> i64;
-    pub(crate) fn vx_coro_yield(value: u64) -> i64;
-    pub(crate) fn vx_coro_status(id: i32) -> u32;
-    pub(crate) fn vx_coro_join(id: i32);
+    pub(crate) fn alm_async_str_intern(s: *const u8, len: usize) -> *const u8;
+    pub(crate) fn alm_async_bigint_intern(v: i64) -> *const i64;
+    pub(crate) fn alm_async_str_register(strtab: *mut *const u8, n: usize);
+    pub(crate) fn alm_async_exec_register(name: *const i8, flags: u32) -> i32;
+    pub(crate) fn alm_async_exec_census_set(id: i32, live: i64, total: i64);
+    pub(crate) fn alm_async_exec_state_set(id: i32, state: u32);
+    pub(crate) fn alm_async_exec_count() -> i32;
+    pub(crate) fn alm_async_slot_create(lib: *mut c_void) -> i32;
+    pub(crate) fn alm_async_slot_send(id: i32, in_kind: u32, a: u64, b: u64, c: u64);
+    pub(crate) fn alm_async_slot_start(id: i32) -> i32;
+    pub(crate) fn alm_async_slot_pull(id: i32, done: *mut i32) -> i64;
+    pub(crate) fn alm_async_slot_yield(value: u64) -> i64;
+    pub(crate) fn alm_async_slot_status(id: i32) -> u32;
+    pub(crate) fn alm_async_slot_join(id: i32);
     fn dladdr(addr: *const c_void, info: *mut DlInfo) -> i32;
 }
 
@@ -72,7 +72,7 @@ pub(crate) unsafe fn register_now() -> i32 {
     } else {
         0x2
     };
-    unsafe { vx_exec_register(nul.as_ptr().cast(), flags) }
+    unsafe { alm_async_exec_register(nul.as_ptr().cast(), flags) }
 }
 
 pub(crate) unsafe fn mirror_census(id: i32) {
@@ -83,7 +83,7 @@ pub(crate) unsafe fn mirror_census(id: i32) {
     #[cfg(not(miri))]
     if id >= 0 {
         unsafe {
-            vx_exec_census_set(
+            alm_async_exec_census_set(
                 id,
                 ALLOC_COUNT.load(Ordering::Relaxed) as i64,
                 TOTAL_COUNT.load(Ordering::Relaxed) as i64,
@@ -141,7 +141,7 @@ pub unsafe extern "C" fn alm_exec_main(
     let id = exec_id();
     let rc = unsafe { exec_main_inner(argc, argv, kind, exec) };
     if id >= 0 {
-        unsafe { vx_exec_state_set(id, 3) };
+        unsafe { alm_async_exec_state_set(id, 3) };
     }
     rc
 }
@@ -197,7 +197,7 @@ pub extern "C" fn sys_alloc_count() -> i64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sys_exec_count() -> i64 {
-    unsafe { vx_exec_count() as i64 }
+    unsafe { alm_async_exec_count() as i64 }
 }
 
 #[unsafe(no_mangle)]

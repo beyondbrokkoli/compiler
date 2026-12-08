@@ -48,7 +48,7 @@ typedef struct {
     _Atomic int is_running;
     _Atomic int lua_finished;
     _Atomic int active_window;
-    alignas(64) TenantMailbox tenants[VX_MAX_WINDOWS];
+    alignas(64) TenantMailbox tenants[ALM_ASYNC_MAX_WINDOWS];
 } IPC_Mailbox;
 
 typedef struct {
@@ -58,10 +58,10 @@ typedef struct {
 } EngineState;
 
 typedef struct {
-    alignas(64) RingPacket packets[VX_RING_SIZE];
-    alignas(64) _Atomic int  ready_idx[VX_MAX_WINDOWS];
-    alignas(64) _Atomic int  local_read[VX_MAX_WINDOWS];
-    alignas(64) int          active_ring_slots[VX_MAX_WINDOWS][10];
+    alignas(64) RingPacket packets[ALM_ASYNC_RING_SIZE];
+    alignas(64) _Atomic int  ready_idx[ALM_ASYNC_MAX_WINDOWS];
+    alignas(64) _Atomic int  local_read[ALM_ASYNC_MAX_WINDOWS];
+    alignas(64) int          active_ring_slots[ALM_ASYNC_MAX_WINDOWS][10];
     alignas(64) _Atomic uint32_t locked_mask;
 } RenderRing;
 
@@ -74,11 +74,11 @@ typedef struct {
     _Atomic uint32_t flags;
     _Atomic int64_t  census_live;
     _Atomic int64_t  census_total;
-    char             name[VX_EXEC_NAME_MAX];
+    char             name[ALM_ASYNC_EXEC_NAME_MAX];
 } ExecSlot;
 
 typedef struct {
-    alignas(64) ExecSlot slots[VX_EXEC_MAX];
+    alignas(64) ExecSlot slots[ALM_ASYNC_EXEC_MAX];
 } ExecRegistry;
 
 
@@ -100,14 +100,14 @@ typedef struct {
     _Atomic uint32_t in_kind;
     _Atomic uint64_t yield_seq;
     int32_t          held_idx;
-} CoroSlot;
+} AsyncSlot;
 
 typedef struct {
-    alignas(64) CoroSlot     slots[VX_CORO_MAX];
+    alignas(64) AsyncSlot     slots[ALM_ASYNC_SLOT_MAX];
     _Atomic int32_t          shutdown;
-} CoroRegistry;
+} AsyncRegistry;
 
 extern EngineState  g_engine;
 extern RenderRing   g_ring;
 extern ExecRegistry g_execs;
-extern CoroRegistry g_coros;
+extern AsyncRegistry g_async_slots;

@@ -4,13 +4,13 @@
 
 #include "sys_sync.h"
 
-void vx_spin_wait(int* spin_count);
+void alm_async_spin_wait(int* spin_count);
 
 /* NaN64's interned BigInt pool (design §1.1) — beside str_pool.c, and
    load-bearing there: each dlopened module statically links its own
    alm-rt, so only libalm_async.so's state is process-wide. That is what
    makes BigInt pointer-identity == value identity across modules and
-   coroutines, and what keeps alm_any_eq O(1) bitwise with zero derefs.
+   async lanes, and what keeps alm_any_eq O(1) bitwise with zero derefs.
 
    Shape mirrors the string pool: fixed bucket table + the same single
    atomic_flag spinlock + bump chunks of int64_t so there is no
@@ -49,10 +49,10 @@ static uint64_t bigint_hash(int64_t v) {
     return x;
 }
 
-EXPORT const int64_t* vx_bigint_intern(int64_t v) {
+EXPORT const int64_t* alm_async_bigint_intern(int64_t v) {
     int spin = 0;
     while (TAS(pool_lock)) {
-        vx_spin_wait(&spin);
+        alm_async_spin_wait(&spin);
     }
     uint64_t h = bigint_hash(v);
     BigIntNode** bucket = &pool_buckets[h % BIGINT_POOL_BUCKETS];

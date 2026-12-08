@@ -167,7 +167,8 @@ pub const ALM_CELL_NIL: u64 = 0x0001;
 pub const ALM_CELL_BOOL: u64 = 0x0002;
 pub const ALM_CELL_STR: u64 = 0x0003;
 pub const ALM_CELL_BIGINT: u64 = 0x0004;
-// 0x0005..=0x0007 reserved — no consumer; a renderer shows the raw word.
+// 0x0005..=0x0007 reserved — 0x0005 is the async drain word; renderers
+// show any other raw reserved word.
 // 0x0008..=0xFFFF float — `(bits ^ NAN64_BIAS)`, canonicalized first.
 
 /// The nil cell — tag NIL, payload 0. The value a read proven absent
@@ -175,6 +176,13 @@ pub const ALM_CELL_BIGINT: u64 = 0x0004;
 /// prediction): it is `2^48`, and the `LoadAnyNil` immediate becomes
 /// `add i64 281474976710656, 0`.
 pub const ALM_ANY_NIL: u64 = ALM_CELL_NIL << 48;
+
+/// The async drain word — reserved cell tag `0x0005`, payload 0. The
+/// tag is one of the three reserved NaN64 tags (`0x0005..=0x0007`),
+/// so no encoded value can ever equal this word; `async.yield` refuses
+/// it, and `async.resume` answers it, and only it, for a drained lane.
+/// (The old sentinel, `i64::MIN`, was the encoding of canonical NaN.)
+pub const ALM_ASYNC_DRAIN: u64 = 0x0005_0000_0000_0000;
 
 #[inline]
 pub fn any_pack_float(v: f64) -> u64 {
