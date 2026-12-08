@@ -1,0 +1,27 @@
+# Card 8 · S16 residual — TWO arm-gated stores to the same key. The
+# sole-store guard counts gated stores (fn_key_stores is
+# arm-depth-blind), so the keep plans for neither: a second store
+# would displace the first store's value — a row nobody holds — and
+# the slot keep would spare and detach exactly that orphan (the leak
+# param_displace_double_store's guard exists to prevent). The
+# may-displace policy never refuses (the both-skip spelling of this
+# program is correct and clean), so the firing side stays under the
+# net: the released-row fatal, rc 134, on every lane. The unconditional
+# spelling of the same shape refuses (param_displace_double_store)
+# because its stores are recorded displacements and the hazard is
+# provable; the gated one cannot refuse without false-refusing the
+# skip spelling. A finer lowering (keep the first store, plain the
+# second) needs execution-order facts in the planner — deferred to the
+# lead.
+#
+# The Luas fail the source at the SECOND gate: the first store
+# replaced the row, so t[k][3] and t[k][4] read past its end and Lua
+# errors comparing nil < nil, while alm's zero-render law answers 0
+# and the gate goes false (the second arm skips). The divergence is
+# declared oracle: lua-fails; alm's own verdict is the exit fatal from
+# the first store's displacement — nobody's print is compared.
+alm: accept
+exe: fatal /alm fatal: store through a released row — its housing was already overwritten/
+oracle: lua-fails
+lua54: fails /attempt to compare two nil values/
+luajit: fails /attempt to compare two nil values/

@@ -117,6 +117,17 @@ impl Analyzer {
                     .entry(name.clone())
                     .or_default()
                     .insert(key_val);
+            } else {
+                // an arm-gated store MAY displace at run time: recorded
+                // as a may-displace fact so the call-site claim forms
+                // and the slot keep can plan — never the refusal (a
+                // skipping arm must not refuse).
+                self.fn_may_displace_params
+                    .entry(fn_ptr)
+                    .or_default()
+                    .entry(name.clone())
+                    .or_default()
+                    .insert(key_val);
             }
             return;
         }
@@ -133,6 +144,13 @@ impl Analyzer {
                 .insert(stmt);
             if self.walk.arm_depth == 0 {
                 self.fn_displace_upvals
+                    .entry(fn_ptr)
+                    .or_default()
+                    .entry(name.clone())
+                    .or_default()
+                    .insert(key_val);
+            } else {
+                self.fn_may_displace_upvals
                     .entry(fn_ptr)
                     .or_default()
                     .entry(name.clone())

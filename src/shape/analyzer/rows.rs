@@ -445,6 +445,10 @@ impl Analyzer {
                 .fn_displace_upvals
                 .get(&fn_ptr)
                 .is_some_and(|m| m.contains_key(name))
+            && !self
+                .fn_may_displace_upvals
+                .get(&fn_ptr)
+                .is_some_and(|m| m.contains_key(name))
         {
             return None;
         }

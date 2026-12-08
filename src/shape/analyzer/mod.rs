@@ -407,6 +407,16 @@ struct Analyzer {
     fn_moved_params: BTreeMap<NodeId, BTreeSet<String>>,
     fn_displace_params: BTreeMap<NodeId, BTreeMap<String, BTreeSet<Option<i64>>>>,
     fn_displace_upvals: BTreeMap<NodeId, BTreeMap<String, BTreeSet<Option<i64>>>>,
+    // arm-gated stores to a param / upvalue: the store MAY displace at
+    // run time (the arm may fire) but the walk cannot record it as a
+    // displacement — the Card 5 policy keeps gated stores out of the
+    // refusal so a skipping arm is never a false refusal. A
+    // may-displace key forms the call-site claim (the slot keep's
+    // input) and never reaches refuse_displaced_{arg,upval}; a dynamic
+    // may-displace key can plan no keep at all (the slot keep requires
+    // a constant key), so its run-side hazard stays under the net.
+    fn_may_displace_params: BTreeMap<NodeId, BTreeMap<String, BTreeSet<Option<i64>>>>,
+    fn_may_displace_upvals: BTreeMap<NodeId, BTreeMap<String, BTreeSet<Option<i64>>>>,
     fn_key_stores: BTreeMap<(NodeId, String, Option<i64>), BTreeSet<NodeId>>,
     call_site_borrows: CallSiteBorrows,
     call_site_borrow_ghosts: CallSiteBorrowGhosts,
@@ -555,6 +565,8 @@ pub fn analyze(ctx: &AnalysisContext<'_>, walk_pins: bool, surface: &Surface) ->
         fn_moved_params: BTreeMap::new(),
         fn_displace_params: BTreeMap::new(),
         fn_displace_upvals: BTreeMap::new(),
+        fn_may_displace_params: BTreeMap::new(),
+        fn_may_displace_upvals: BTreeMap::new(),
         fn_key_stores: BTreeMap::new(),
         call_site_borrows: BTreeMap::new(),
         call_site_borrow_ghosts: BTreeMap::new(),

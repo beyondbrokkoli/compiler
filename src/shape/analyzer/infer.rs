@@ -932,11 +932,12 @@ impl Analyzer {
                 let stored_params = self.fn_store_params.get(&fn_ptr).cloned();
                 let moved_params = self.fn_moved_params.get(&fn_ptr).cloned();
                 let displaced_params = self.fn_displace_params.get(&fn_ptr).cloned();
+                let may_displace_params = self.fn_may_displace_params.get(&fn_ptr).cloned();
                 let ret_params = self.fn_ret_params.get(&fn_ptr).cloned();
                 let mut ret_pinned = false;
                 let mut ret_arg_sites: BTreeSet<usize> = BTreeSet::new();
                 let mut ret_lineage: RowLineage = BTreeMap::new();
-                if displaced_params.is_some() {
+                if displaced_params.is_some() || may_displace_params.is_some() {
                     self.call_site_borrows
                         .entry((fn_ptr, expr.id()))
                         .or_default();
@@ -944,14 +945,31 @@ impl Analyzer {
                         self.call_site_once.insert((fn_ptr, expr.id()));
                     }
                 }
-                if let Some(upvals) = self.fn_displace_upvals.get(&fn_ptr).cloned() {
+                // the claim's upvalue set: the recorded displacing
+                // upvals plus the may-displace ones (arm-gated stores).
+                // Both form claims; only the recorded set is ever
+                // refused on.
+                let mut claim_upvals: BTreeMap<String, BTreeSet<Option<i64>>> = self
+                    .fn_displace_upvals
+                    .get(&fn_ptr)
+                    .cloned()
+                    .unwrap_or_default();
+                for (u, keys) in self
+                    .fn_may_displace_upvals
+                    .get(&fn_ptr)
+                    .cloned()
+                    .unwrap_or_default()
+                {
+                    claim_upvals.entry(u).or_default().extend(keys);
+                }
+                if !claim_upvals.is_empty() {
                     self.call_site_borrows
                         .entry((fn_ptr, expr.id()))
                         .or_default();
                     if self.fn_walk.is_empty() && self.loop_scope_entries.is_empty() {
                         self.call_site_once.insert((fn_ptr, expr.id()));
                     }
-                    for (u, keys) in &upvals {
+                    for (u, keys) in &claim_upvals {
                         let claimed = self
                             .fn_capture_depths
                             .get(&fn_ptr)
@@ -1019,39 +1037,55 @@ impl Analyzer {
                                 ))));
                             }
                         }
-                        if let Some(keys) = displaced_params
+                        // the claim's key set for this param: the
+                        // recorded displaced keys plus the may-displace
+                        // ones (arm-gated stores). Both form the claim
+                        // the slot keep consumes; only the recorded set
+                        // is ever refused on.
+                        let displaced_keys = displaced_params
+                            .as_ref()
+                            .and_then(|m| params.get(i).and_then(|p| m.get(p)));
+                        let mut claim_keys: BTreeSet<Option<i64>> = BTreeSet::new();
+                        if let Some(keys) = displaced_keys {
+                            claim_keys.extend(keys.iter().copied());
+                        }
+                        if let Some(keys) = may_displace_params
                             .as_ref()
                             .and_then(|m| params.get(i).and_then(|p| m.get(p)))
                         {
-                            if let Ok((_, arg_bind)) = self.resolve(n) {
-                                let p_name = params.get(i).cloned().unwrap_or_default();
-                                let borrowed: BTreeSet<Option<i64>> = keys
-                                    .iter()
-                                    .copied()
-                                    .filter(|k| {
-                                        !self
-                                            .cell_borrowers(&arg_bind.aliases, [*k], Some(n))
-                                            .0
-                                            .is_empty()
-                                    })
-                                    .collect();
-                                self.call_site_borrows
-                                    .entry((fn_ptr, expr.id()))
-                                    .or_default()
-                                    .insert(p_name.clone(), borrowed);
-                                let mut hits: Vec<(String, Option<i64>, usize)> = Vec::new();
-                                for k in keys {
-                                    let (_, ks) =
-                                        self.cell_borrowers(&arg_bind.aliases, [*k], Some(n));
-                                    for g in ks {
-                                        hits.push((p_name.clone(), *k, g));
-                                    }
+                            claim_keys.extend(keys.iter().copied());
+                        }
+                        if !claim_keys.is_empty()
+                            && let Ok((_, arg_bind)) = self.resolve(n)
+                        {
+                            let p_name = params.get(i).cloned().unwrap_or_default();
+                            let borrowed: BTreeSet<Option<i64>> = claim_keys
+                                .iter()
+                                .copied()
+                                .filter(|k| {
+                                    !self
+                                        .cell_borrowers(&arg_bind.aliases, [*k], Some(n))
+                                        .0
+                                        .is_empty()
+                                })
+                                .collect();
+                            self.call_site_borrows
+                                .entry((fn_ptr, expr.id()))
+                                .or_default()
+                                .insert(p_name.clone(), borrowed);
+                            let mut hits: Vec<(String, Option<i64>, usize)> = Vec::new();
+                            for k in &claim_keys {
+                                let (_, ks) = self.cell_borrowers(&arg_bind.aliases, [*k], Some(n));
+                                for g in ks {
+                                    hits.push((p_name.clone(), *k, g));
                                 }
-                                self.call_site_borrow_ghosts
-                                    .entry((fn_ptr, expr.id()))
-                                    .or_default()
-                                    .extend(hits);
                             }
+                            self.call_site_borrow_ghosts
+                                .entry((fn_ptr, expr.id()))
+                                .or_default()
+                                .extend(hits);
+                        }
+                        if let Some(keys) = displaced_keys {
                             self.refuse_displaced_arg(
                                 rec,
                                 name,
