@@ -10,6 +10,7 @@ impl<'a> IrLowerer<'a> {
             Local {
                 reg: AnyReg::Ptr(Reg::new(args_reg)),
                 cell: None,
+                cell_owns: false,
                 capture: None,
                 ty: Ty::Tbl(Box::new(
                     self.shape.boundary_elem.clone().unwrap_or(Ty::Unknown(0)),

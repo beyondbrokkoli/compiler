@@ -1,10 +1,13 @@
-# Card 5 · S9.7b — two closures sharing the borrower. g and h each box
-# y into their own cell, so the row is claimed twice over; the exit
-# frees land twice. The Luas print "1\tnil" (y[1] was never written —
-# slot 1 of {1} is nil) and exit clean; alm prints the same line and
-# dies the double free on all 34 lanes.
+# Card 6 · S9.7b — two closures sharing the borrower, flipped by model
+# A. Before (Card 5's pin): g and h each boxed y into their own cell,
+# the row claimed twice over, freed twice at exit. Model A: borrower
+# cells walk nothing — two cells or twenty, the housing's tree frees
+# the row exactly once. Both closures read the same slot: the shape is
+# the two cells, not the slots (a second-slot read would surface the
+# standing zero-render divergence, not this card's law). accept + agree
+# on all 34 lanes, leak-free.
 alm: accept
-exe: fatal /alm fatal: DOUBLE FREE of AlmTable header/
+exe: agree
 pair: agree
-lua54: out /1	nil/
-luajit: out /1	nil/
+lua54: out /1	1/
+luajit: out /1	1/

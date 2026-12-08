@@ -1,37 +1,14 @@
-# Card 9 · S9.7b — the captured-borrower double free: the audit's pin.
-# y borrows x[0]'s row; g captures y; at exit the program prints right
-# and dies with DOUBLE FREE of AlmTable header. The audit (this card's
-# commit) determined the owning layer: not a missing detach-mark and
-# not exits.rs's planning — the lowerer's captured binding box. A
-# captured row binding is boxed into a cell table created with
-# contains_tables set and its row stored as an OwnedRow lane, so the
-# cell claims a row whose housing is x; the cell pass's plain free
-# tree-walks the cell and frees the row a second time after x's own
-# tree did. Measured family at this commit, all one root cause: the
-# Index source (this case), the ret-read dual (local r = g(a) then a
-# closure over r), the Identifier chain (y2 = y then a closure over
-# y2), the captured callee param, and the rebind after capture (the
-# cell's store displaces the housed row — freed again by x's tree).
-# The captured borrower + displacement shape is accidentally clean
-# today: the store's keep spares and marks the row detached and the
-# cell's owning walk frees it exactly once — so a non-owning cell flag
-# without an unboxed release lane would trade this double free for a
-# leak. The fix's shape (borrower cells non-owning + the release and
-# plain lanes unboxing through the cell's slot, the classification
-# covering all four source kinds) is recorded for the lead; the
-# ownership model is a ruling-sized decision, not a card-sized patch.
-#
-# Single-sourced under shift routing — the twin is gone. The Luas run
-# the shift-up (y borrows x[1], the same slot one over) and print 1:
-# consensus on every lane. alm prints its own lane's value before dying
-# the DOUBLE FREE on every lane — the quarantine makes it
-# deterministic: the first free leaves the header poisoned in
-# perpetuity, the second reads the poison. The fatal pattern is the
-# hand-trimmed stable prefix (the raw line carries the ASLR pointer
-# and tcache bytes); the pattern is matched by the judge now, not just
-# the fatal kind.
+# Card 6 · S9.7b — the Index source, FLIPPED by model A (D5 ruled
+# 12-08). The audit's before-state: y borrows x[0]'s row, g captures y,
+# the cell claimed the row its housing also frees — DOUBLE FREE at
+# exit, fatal 34 (the pins live in this file's history and Card 5's
+# receipts). Model A mints the borrower's cell contains_tables-clear,
+# so the cell's walk claims nothing and x's tree frees the row exactly
+# once: accept, agree with both Luas on all 34 lanes, leak-free.
+# The classification story (the five audit shapes, the owning layer)
+# is Card 9's audit record; the model ruling lives in STATUS 5.6.
 alm: accept
-exe: fatal /alm fatal: DOUBLE FREE of AlmTable header/
+exe: agree
+pair: agree
 lua54: out /1/
 luajit: out /1/
-pair: agree

@@ -484,6 +484,11 @@ impl Analyzer {
                         .shape
                         .clone();
                     self.rebind_death(rec, name, depth, stmt, &old, &bind.aliases)?;
+                    // Card 6 (model A): the assignment arm's rebind is a
+                    // VALUE rebind — the binding stays live and may now
+                    // hold a row it does not own. The name joins the
+                    // demotion set its captured cell reads at mint time.
+                    self.own.assign_rebinds.insert(name.clone());
                     self.check_row_ownership(name, depth, &bind, &moved_srcs)?;
                     let prov = self.prov_for_bind(Some(expr), &bind);
                     let slot = self.walk.scopes[depth].get_mut(name).expect("just checked");

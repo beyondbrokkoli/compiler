@@ -215,6 +215,11 @@ pub struct ShapeFacts {
     pub release_keeps: BTreeMap<NodeId, Vec<Keep>>,
     pub rebind_releases: BTreeMap<NodeId, BTreeSet<String>>,
     pub rebind_release_keeps: BTreeMap<(NodeId, String), Vec<Keep>>,
+    // Card 6 (model A): the names VALUE-rebound on the assignment arm —
+    // the demotion set for the captured-cell ownership flag (the decl
+    // arm's shadow displacements are deliberately absent; see the
+    // OwnershipState note).
+    pub assign_rebinds: BTreeSet<String>,
     pub arm_free_sites: BTreeMap<NodeId, Vec<ArmFreeEntry>>,
     pub arm_rebind_frees: BTreeMap<NodeId, Vec<ArmFreeEntry>>,
     pub arm_do_exit_frees: BTreeMap<(NodeId, u8), Vec<ArmFreeEntry>>,

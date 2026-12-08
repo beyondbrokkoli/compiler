@@ -1,14 +1,18 @@
-# Card 5 · S9.7b — a captured owner rebound to another owner's table.
-# y owns {3, 4} and is captured; the rebind y = x[0] stores a row that
-# x's housing tree still owns into the cell, and the cell's owning
-# walk frees it at exit after x's tree did. Two neighbors measured
-# clean at HEAD and recorded for Card 6: the whole-housing move
-# (y = x) transfers ownership (x's free is dropped as possibly-moved),
-# and a fresh-ctor rebind (y = {{9},{8}}) displaces exactly once. The
-# defect needs the borrowed row. Luas print 1; alm prints 1 and dies
-# the double free on all 34 lanes.
+# Card 6 · S9.7b — a captured owner rebound to another owner's table,
+# flipped by model A. Before (Card 5's pin): y owns {3, 4} and is
+# captured; the rebind y = x[0] stores a row x's housing tree still
+# owns into the owning cell — the cell's walk freed it at exit after
+# x's tree did. Model A: the rebind demotes the binding (any rebound
+# name's cell is non-owning), so the rebind's own planned free
+# (rebind_frees, the grant lane) fires UNBOXED through the cell's slot —
+# the outgoing {3,4} dies at the rebind exactly once — and the incoming
+# borrowed row is never claimed by the cell; x's tree frees it. Two
+# neighbors measured clean at HEAD and recorded in Card 5's receipts:
+# the whole-housing move (y = x) transfers ownership, and a fresh-ctor
+# rebind displaces exactly once. accept + agree on all 34 lanes,
+# leak-free.
 alm: accept
-exe: fatal /alm fatal: DOUBLE FREE of AlmTable header/
+exe: agree
 pair: agree
 lua54: out /1/
 luajit: out /1/

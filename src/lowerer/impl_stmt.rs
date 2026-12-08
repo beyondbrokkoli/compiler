@@ -70,11 +70,18 @@ impl<'a> IrLowerer<'a> {
                     };
                     bindings.push((reg, ty, LayoutVerdict::default()));
                 }
-                self.emit_rebind_releases(stmt)?;
+                self.emit_rebind_releases(stmt, false)?;
                 if let Some(names) = self.shape.rebind_frees.get(&stmt.id()) {
                     for (n, keeps) in names {
                         let displaced = self.peek_var(n)?;
                         if displaced.cell.is_some() {
+                            // A decl-stmt rebind is a SHADOW displacement:
+                            // the displaced binding survives in the
+                            // generation archive for its captures, and its
+                            // cell keeps owning the row it holds (Card 11's
+                            // capture law). The unboxed lanes fire only on
+                            // the assignment arm, where the binding stays
+                            // live and the row genuinely dies.
                             continue;
                         }
                         let table = ptr_of(displaced.reg)?;
@@ -94,8 +101,13 @@ impl<'a> IrLowerer<'a> {
                         self.emit_arm_free(e)?;
                     }
                 }
-                for (name, (reg, ty, layout)) in names.iter().zip(bindings) {
-                    self.declare_var(name.clone(), reg, ty, layout)?;
+                for (i, (name, (reg, ty, layout))) in names.iter().zip(bindings).enumerate() {
+                    // Card 6 (model A): the cell owns the row only when the
+                    // binding's initializer is its own table construction —
+                    // a read, a call, an alias or a param borrows a row
+                    // another tree frees.
+                    let owns = matches!(exprs.get(i), Some(Expr::TableCtor { .. }));
+                    self.declare_var(name.clone(), reg, ty, layout, owns)?;
                 }
                 self.null_moves_of(stmt)?;
                 self.emit_stmt_temp_frees(stmt)?;
@@ -105,7 +117,7 @@ impl<'a> IrLowerer<'a> {
                     let target_reg = self.next_reg();
                     let TypedReg { reg, ty } = self.lower_expr(expr, Some(target_reg))?;
                     let layout = self.lookup_layout_for(expr)?;
-                    self.declare_var(name.clone(), reg, ty, layout)?;
+                    self.declare_var(name.clone(), reg, ty, layout, false)?;
                     return Ok(());
                 }
                 if matches!(expr, Expr::Nil { .. }) {
@@ -160,11 +172,29 @@ impl<'a> IrLowerer<'a> {
                     ty,
                 } = self.lower_expr(expr, Some(new_reg))?;
                 let layout = self.lookup_layout_for(expr)?;
-                self.emit_rebind_releases(stmt)?;
+                self.emit_rebind_releases(stmt, true)?;
                 if let Some(names) = self.shape.rebind_frees.get(&stmt.id()) {
                     for (n, keeps) in names {
                         let displaced = self.peek_var(n)?;
                         if displaced.cell.is_some() {
+                            // Card 6 (model A): an owning cell's store
+                            // reclaims the displaced row at the runtime; a
+                            // non-owning cell reclaims nothing, so the
+                            // planned free fires here, unboxed through the
+                            // cell's slot.
+                            if displaced.cell_owns || !matches!(displaced.ty, Ty::Tbl(_)) {
+                                continue;
+                            }
+                            let row = self.unbox_cell_row(ptr_of(displaced.reg)?, &displaced.ty)?;
+                            let keep_regs = self.resolve_keeps(keeps)?;
+                            if keep_regs.iter().any(|k| k.id == row.id) {
+                                continue;
+                            }
+                            if keep_regs.is_empty() {
+                                self.emit(bridges::table_free(row));
+                            } else {
+                                self.emit(bridges::table_free_except(row, keep_regs));
+                            }
                             continue;
                         }
                         let table = ptr_of(displaced.reg)?;

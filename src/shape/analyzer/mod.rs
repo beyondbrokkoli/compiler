@@ -244,6 +244,14 @@ struct OwnershipState {
     release_keeps: BTreeMap<NodeId, Vec<super::facts::Keep>>,
     rebind_releases: BTreeMap<NodeId, BTreeSet<String>>,
     rebind_release_keeps: BTreeMap<(NodeId, String), Vec<super::facts::Keep>>,
+    // Card 6 (model A): the names VALUE-rebound on the assignment arm —
+    // the demotion set. A binding whose name appears here holds, at some
+    // point in its life, a row it does not own, so its captured cell is
+    // minted contains_tables-clear. Shadow displacements (the decl arm's
+    // rebinds) are deliberately absent: the displaced binding survives in
+    // the generation archive, and its cell keeps owning the row its
+    // captures read.
+    assign_rebinds: BTreeSet<String>,
     arm_free_sites: BTreeMap<NodeId, Vec<super::facts::ArmFreeEntry>>,
     arm_rebind_frees: BTreeMap<NodeId, Vec<super::facts::ArmFreeEntry>>,
     arm_do_exit_frees: BTreeMap<(NodeId, u8), Vec<super::facts::ArmFreeEntry>>,
@@ -496,6 +504,7 @@ pub fn analyze(ctx: &AnalysisContext<'_>, walk_pins: bool, surface: &Surface) ->
             release_keeps: BTreeMap::new(),
             rebind_releases: BTreeMap::new(),
             rebind_release_keeps: BTreeMap::new(),
+            assign_rebinds: BTreeSet::new(),
             arm_free_sites: BTreeMap::new(),
             arm_rebind_frees: BTreeMap::new(),
             arm_do_exit_frees: BTreeMap::new(),
@@ -980,6 +989,7 @@ impl Recorded {
             release_keeps: self.own.release_keeps,
             rebind_releases: self.own.rebind_releases,
             rebind_release_keeps: self.own.rebind_release_keeps,
+            assign_rebinds: self.own.assign_rebinds,
             arm_free_sites: self.own.arm_free_sites,
             arm_rebind_frees: self.own.arm_rebind_frees,
             arm_do_exit_frees: self.own.arm_do_exit_frees,

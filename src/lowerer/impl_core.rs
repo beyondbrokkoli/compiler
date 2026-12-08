@@ -27,6 +27,7 @@ impl<'a> IrLowerer<'a> {
             env_regs: Vec::new(),
             reg_len_policies: BTreeMap::new(),
             binding_cells: BTreeMap::new(),
+            rebound: shape.assign_rebinds.clone(),
             fn_frames: Vec::new(),
             captured: shape
                 .fn_capture_depths
@@ -278,13 +279,42 @@ impl<'a> IrLowerer<'a> {
         Ok(())
     }
 
-    pub(super) fn emit_rebind_releases(&mut self, stmt: &Stmt) -> Result<(), LowerError> {
+    pub(super) fn emit_rebind_releases(
+        &mut self,
+        stmt: &Stmt,
+        unbox_boxed: bool,
+    ) -> Result<(), LowerError> {
         let Some(names) = self.shape.rebind_releases.get(&stmt.id()) else {
             return Ok(());
         };
         for name in names {
             let displaced = self.peek_var(name)?;
             if displaced.cell.is_some() {
+                // Card 6 (model A): an owning cell's store reclaims the
+                // displaced row at the runtime (contains_tables set) — the
+                // release stays skipped. A non-owning cell reclaims
+                // nothing, so the planned release fires here, unboxed
+                // through the cell's slot; the detached guard at the
+                // runtime makes it safe either way. `unbox_boxed` is false
+                // on the decl arm: a shadow displacement's binding survives
+                // in the archive, and its cell keeps owning the row.
+                if !unbox_boxed || displaced.cell_owns || !matches!(displaced.ty, Ty::Tbl(_)) {
+                    continue;
+                }
+                let row = self.unbox_cell_row(ptr_of(displaced.reg)?, &displaced.ty)?;
+                if let Some(keeps) = self
+                    .shape
+                    .rebind_release_keeps
+                    .get(&(stmt.id(), name.clone()))
+                {
+                    let keep_regs = self.resolve_keeps(keeps)?;
+                    if keep_regs.iter().any(|k| k.id == row.id) {
+                        continue;
+                    }
+                    self.emit(bridges::table_free_detached_keep(row, keep_regs));
+                } else {
+                    self.emit(bridges::table_free_detached(row));
+                }
                 continue;
             }
             let table = ptr_of(displaced.reg)?;
@@ -305,6 +335,22 @@ impl<'a> IrLowerer<'a> {
         Ok(())
     }
 
+    /// Card 6 (model A): the row a non-owning cell holds — slot 0, read
+    /// raw. The cell is minted contains_tables-clear, so its own runtime
+    /// walk no-ops; every release the walk plans for the binding must
+    /// target this row instead of the cell.
+    pub(super) fn unbox_cell_row(
+        &mut self,
+        cell: Reg<Ptr>,
+        ty: &Ty,
+    ) -> Result<Reg<Ptr>, LowerError> {
+        let idx = self.next_reg();
+        self.emit(bridges::load_int(Reg::new(idx), 0));
+        let out = self.next_reg();
+        let v = self.table_get(out, cell, TableKey::Int(Reg::new(idx)), ty);
+        ptr_of(v)
+    }
+
     pub(super) fn emit_frees(&mut self, frees: &[DoExitFree]) -> Result<(), LowerError> {
         let mut plain: Vec<Reg<Ptr>> = Vec::new();
         let mut kept: Vec<(Reg<Ptr>, Vec<Reg<Ptr>>)> = Vec::new();
@@ -320,10 +366,26 @@ impl<'a> IrLowerer<'a> {
                     f.carrier
                 );
             }
-            if carrier.cell.is_some() {
-                continue;
-            }
-            let table = ptr_of(carrier.reg)?;
+            let table = if carrier.cell.is_some() {
+                // Card 6 (model A): an owning cell's walk frees the row it
+                // holds at cell death — the binding's own frees stay
+                // skipped. A non-owning cell (contains_tables-clear) walks
+                // nothing, so the planned free fires here, unboxed through
+                // the cell's slot — unless the free's site belongs to
+                // another binding, whose own plan (or owning cell) frees
+                // the row.
+                if carrier.cell_owns || !matches!(carrier.ty, Ty::Tbl(_)) {
+                    continue;
+                }
+                if let Some(owner) = self.shape.site_names.get(&f.site)
+                    && owner != &f.carrier
+                {
+                    continue;
+                }
+                self.unbox_cell_row(ptr_of(carrier.reg)?, &carrier.ty)?
+            } else {
+                ptr_of(carrier.reg)?
+            };
             if f.detached && f.keeps.is_empty() {
                 releases.push(table);
             } else if f.detached {
@@ -485,6 +547,7 @@ impl<'a> IrLowerer<'a> {
         reg: AnyReg,
         ty: Ty,
         layout: LayoutVerdict,
+        owns_row: bool,
     ) -> Result<(), LowerError> {
         let reg = string_repr(&ty, reg);
         // a same-scope shadow archives the displaced Local under its
@@ -510,12 +573,18 @@ impl<'a> IrLowerer<'a> {
         ) && self
             .captured
             .contains(&(self.cur_walk_depth(), name.clone()));
+        // Card 6 (model A): the cell owns the row only when the binding's
+        // value is its own construction and no rebind ever touches the
+        // name — a borrower cell (a read, a call, an alias, a param, or
+        // any rebound binding) is minted contains_tables-clear, and the
+        // walk's planned frees drive the row's death explicitly.
+        let owns = owns_row && matches!(ty, Ty::Tbl(_)) && !self.rebound.contains(&name);
         let (bind_reg, cell) = if boxed {
             let box_id = self.next_reg();
             let box_reg = Reg::new(box_id);
             let flags = NewFlags {
                 sparse: false,
-                contains_tables: matches!(ty, Ty::Tbl(_)),
+                contains_tables: owns,
                 len_policy: LenPolicy::Reserve,
             };
             self.emit(bridges::table_new(box_reg, ty.clone(), flags));
@@ -537,6 +606,7 @@ impl<'a> IrLowerer<'a> {
             Local {
                 reg: bind_reg,
                 cell,
+                cell_owns: owns && cell.is_some(),
                 capture: None,
                 ty,
                 layout,
@@ -559,6 +629,7 @@ impl<'a> IrLowerer<'a> {
             Local {
                 reg: AnyReg::Ptr(cell),
                 cell: Some(cell),
+                cell_owns: false,
                 capture: None,
                 ty,
                 layout,
@@ -638,9 +709,11 @@ impl<'a> IrLowerer<'a> {
         let ty = local.ty;
         let layout = local.layout;
         let binding_gen = local.binding_gen;
+        let cell_owns = local.cell_owns;
         let mut local = Local {
             reg,
             cell: None,
+            cell_owns,
             capture: None,
             ty,
             layout,
@@ -677,6 +750,7 @@ impl<'a> IrLowerer<'a> {
         Local {
             reg: v,
             cell: Some(cell),
+            cell_owns: local.cell_owns,
             capture: None,
             ty: local.ty.clone(),
             layout: local.layout,

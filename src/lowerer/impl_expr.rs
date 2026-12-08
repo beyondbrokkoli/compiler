@@ -186,7 +186,7 @@ impl<'a> IrLowerer<'a> {
                 self.fn_frames.push((frame_base, frame_depth));
                 self.in_block(|an| {
                     for (p, (tr, layout)) in def.params.iter().zip(arg_regs) {
-                        an.declare_var(p.clone(), tr.reg, tr.ty, layout)?;
+                        an.declare_var(p.clone(), tr.reg, tr.ty, layout, false)?;
                     }
                     if let Some(env) = call_env {
                         an.enter_env_ctx(env, fn_ptr)?;
@@ -206,6 +206,7 @@ impl<'a> IrLowerer<'a> {
                                     Local {
                                         reg: owner.reg,
                                         cell: Some(cell),
+                                        cell_owns: owner.cell_owns,
                                         capture: None,
                                         ty: owner.ty,
                                         layout: owner.layout,
@@ -215,6 +216,7 @@ impl<'a> IrLowerer<'a> {
                                     Local {
                                         reg: owner.reg,
                                         cell: None,
+                                        cell_owns: false,
                                         capture: Some(*d),
                                         ty: owner.ty,
                                         layout: owner.layout,

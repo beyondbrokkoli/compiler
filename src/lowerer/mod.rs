@@ -57,6 +57,15 @@ struct ReturnCtx {
 struct Local {
     reg: AnyReg,
     cell: Option<Reg<Ptr>>,
+    // Card 6 (model A, D5 ruled 12-08): whether this binding's boxed cell
+    // OWNS the row it holds — true only for a captured binding whose value
+    // is its own table construction and whose name no rebind ever touches.
+    // An owning cell's runtime walk frees the row at cell death, so the
+    // binding's own exit frees stay skipped; a non-owning cell is minted
+    // contains_tables-clear and every release the walk plans for the
+    // binding fires explicitly, unboxed through the cell's slot 0. Meaningful
+    // only when `cell` is Some and the type is a table.
+    cell_owns: bool,
     capture: Option<usize>,
     ty: Ty,
     layout: LayoutVerdict,
@@ -111,6 +120,12 @@ pub struct IrLowerer<'a> {
     binding_cells: BindingCells,
     fn_frames: Vec<(usize, usize)>,
     captured: BTreeSet<(usize, String)>,
+    // Card 6 (model A): every name any rebind map records — a rebound
+    // binding's cell never owns, whichever nature it starts with: the
+    // rebind lanes (the unboxed displacement frees, the releases) plan
+    // the row deaths instead, and the cell's own walk must not claim
+    // anything a later store may borrow.
+    rebound: BTreeSet<String>,
     scope_cells: Vec<BTreeSet<RegId>>,
     // same-scope shadows archive the displaced Local under its
     // generation: a capture pinned at a closure's creation still reads
