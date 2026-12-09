@@ -1,0 +1,16 @@
+# The Field consume micro-card (D1 exit criterion 3): the dot read
+# joins the Absent consume — the case comment in the .lua carries the
+# full law. The default lane keeps the zero-render law (0 where the
+# Luas print nil; Int == Int where the folds answer false/true), so its
+# divergence is the catalogued zero-render-absent split. The toggle
+# lanes (--nil=minimal, and --nil=minimal --dynamic=minimal) must agree
+# with the Luas outright: a flag lane takes no pardon, so any wrong
+# byte there is a red split:? — the agreement is the gate. The written
+# field a.x is the control pinning 1 on every lane.
+alm: accept
+exe: out /0/
+split: zero-render-absent
+pair: agree
+lua54: out /nil/
+luajit: out /nil/
+lanes: --nil=minimal, --nil=minimal --dynamic=minimal

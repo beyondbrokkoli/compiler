@@ -447,6 +447,18 @@ impl<'a> IrLowerer<'a> {
                 })
             }
             Expr::Field { obj, name, .. } => {
+                // The Field consume micro-card (D1 exit criterion 3): a
+                // proven-absent dot read mints the nil value without
+                // touching the table — the same consume the bracket arm
+                // owns (the cell holds no value on any path, so no
+                // access face rides it; Reg<Any> carries Ty::Any).
+                if self.shape.nil_reads.contains(&expr.id()) {
+                    self.emit(bridges::load_any_nil(Reg::new(reg)));
+                    return Ok(TypedReg {
+                        reg: AnyReg::Any(Reg::new(reg)),
+                        ty: Ty::Any,
+                    });
+                }
                 let get_reg = if target.is_some() {
                     reg
                 } else {

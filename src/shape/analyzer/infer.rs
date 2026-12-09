@@ -438,8 +438,7 @@ impl Analyzer {
                 None => None,
             }
         };
-        // Card 13d polish (the Gemini pass, 12-07): two exclusions keep
-        // the fact's universe equal to its consume. (1) The base must be
+        // Card 13d polish (the Gemini pass, 12-07): the base must be
         // a name. The grammar lets any postfix expression index — the
         // parser's primary accepts a table constructor, so
         // `({ side() })[2]` parses and carries a real site — and a
@@ -451,17 +450,19 @@ impl Analyzer {
         // resolvable sites (a call's return escapes them at the return,
         // a stored table escapes at the store, a row fails the Tbl
         // filter below) or is the constructor itself, so the exclusion
-        // costs no proof the walk could actually make. (2) Only bracket
-        // reads record. A dot read has no consume — the checker's Field
-        // arm types the elem face and the lowerer's Field arm does the
-        // normal table_get — so a dot candidate would ride nil_reads
-        // into the eq fold while its value renders the elem's zero: the
-        // fold would answer nil-logic about a zero-rendered cell. The
-        // bracket arm owns the consume, so the bracket reads own the
-        // candidates. Widening either exclusion means widening the
-        // consume with it.
+        // costs no proof the walk could actually make.
+        // The Field consume micro-card (D1 exit criterion 3, 12-09)
+        // widened the consume to dot reads — the checker's Field arm
+        // types the proven-absent read Any and the lowerer's Field arm
+        // mints load_any_nil — so the old second exclusion (only
+        // bracket reads record) is gone: a dot read records alongside
+        // a bracket read and the universe stays equal to the consume.
+        // A closure-field read never reaches here (the walk's base for
+        // a closure value is not Tbl, the early return above), and the
+        // field's name lands in the Str lane — the same lane the ctor's
+        // string entries and the `a.y = v` desugar write, so a written
+        // field never proves absent.
         if self.nil_gate()
-            && field.is_none()
             && matches!(obj, Expr::Identifier { .. })
             && let Some(k) = &const_key
         {

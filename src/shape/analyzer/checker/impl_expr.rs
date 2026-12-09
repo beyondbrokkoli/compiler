@@ -333,6 +333,16 @@ impl Checker {
                         self.shadow_pair()
                             .access_elems
                             .insert(obj.id(), (*elem).clone());
+                        // The Field consume micro-card (D1 exit criterion
+                        // 3): the read is proven absent — its value is
+                        // the nil value on every path. It types Any
+                        // (never widening the table's own site_elem),
+                        // mirroring the Index arm; the lowerer's Field
+                        // arm mints load_any_nil instead of the table
+                        // access, and the eq fold rides nil_reads.
+                        if self.ctx.nil_reads.contains(&expr.id()) {
+                            return Ok(Ty::Any);
+                        }
                         Ok(*elem)
                     }
                     other => Err(Diagnostic::ty(format!(
