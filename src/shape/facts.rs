@@ -283,6 +283,18 @@ pub struct ShapeFacts {
     pub nil_escaped: BTreeSet<usize>,
     pub nil_read_candidates: BTreeMap<NodeId, BTreeSet<(usize, NilKey)>>,
     pub nil_reads: BTreeSet<NodeId>,
+    // Tier 3a (nil-presence-design §2, the typed-consumer row): the
+    // Indeterminate reads a numeric pair consumes — the trap set. The
+    // walk records every bracket read under an arithmetic/ordering
+    // operand (--nil=minimal only); the evaluation subtracts nil_reads
+    // (a proven-absent operand refuses at the checker, so its entry is
+    // dead weight) and the lowerer mints the guarded load —
+    // alm_tbl_get_trap — for the intersection that survives with an
+    // int key and a scalar face. Runtime-arbitrated: the trap fires
+    // exactly where the plain get would zero-fill, so no present cell
+    // ever traps. Equality/concat stay out (the nil-probe row, not the
+    // trap row); the unary and store faces are the next slice.
+    pub trap_reads: BTreeSet<NodeId>,
     // Card 13d: the eq folds the checker ruled — a BinOp node keyed to
     // the constant its comparison folds onto (true/false), because one
     // operand is a proven-absent read and the other is a pinned scalar

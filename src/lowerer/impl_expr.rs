@@ -440,7 +440,22 @@ impl<'a> IrLowerer<'a> {
                 let key = self.lower_index_key(key)?;
                 let target_ty = self.elem_face_of(obj)?;
                 let t_reg = ptr_of(t_any)?;
-                let out = self.table_get(reg, t_reg, key, &target_ty);
+                // Tier 3a: the guarded load. The walk recorded this
+                // read as a numeric-pair consumer's Indeterminate read
+                // (trap_reads — nil_reads subtracted, so a proven-absent
+                // operand never arrives: the checker refused it). The
+                // trap rides an int key and a scalar face — the faces
+                // arithmetic can consume; everything else is the plain
+                // get, the honest downgrade. The runtime fires exactly
+                // where the plain get zero-fills.
+                let out = if self.shape.trap_reads.contains(&expr.id())
+                    && matches!(key, TableKey::Int(_))
+                    && matches!(target_ty, Ty::Int | Ty::Flt | Ty::Bool)
+                {
+                    self.table_get_trap(reg, t_reg, key, &target_ty)
+                } else {
+                    self.table_get(reg, t_reg, key, &target_ty)
+                };
                 Ok(TypedReg {
                     reg: out,
                     ty: target_ty,

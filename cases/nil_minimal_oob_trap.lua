@@ -1,0 +1,31 @@
+-- Tier 3a (nil-presence-design §2, the typed-consumer row): the
+-- Indeterminate read stops rendering its silent zero when a numeric
+-- pair consumes it. t[j] with a dynamic key is Indeterminate (the walk
+-- can prove neither absent nor present), so on the default surface it
+-- renders 0 and the arithmetic proceeds — the zero-render law's own
+-- jurisdiction, pinned here as the law's output. Under --nil=minimal
+-- the walk records the read in trap_reads and the lowerer mints the
+-- guarded load (alm_tbl_get_trap): the runtime fires EXACTLY where the
+-- plain get would zero-fill — the trap can never fire on a cell the
+-- old read would have loaded, so no present cell ever traps. The
+-- wording is Lua's own, in the runtime's user-death family; the Luas
+-- fail the source outright (t[j] is nil in their 1-based reading), so
+-- the case declares oracle: lua-fails and the per-lane pins carry the
+-- grading (criterion 6's machinery, doing its job on its first new
+-- shape). The control t[0] + 1 rides every lane unchanged — a present
+-- cell never traps. THE TRAP'S UNIVERSE, documented: the predicate is
+-- the design's own `(slot as u64) < (len as u64)` against the physical
+-- span — in-span zeros (the amortized growth tail, the reserve hole)
+-- stay silent, because a never-written cell and a cell written zero
+-- are bit-identical (A1 F2) and a presence bit is D5's declined
+-- territory; the border is the contiguous-prefix law, not a presence
+-- bound (a non-contiguous store never extends it — a border trap would
+-- falsely fire on t[5] after t[0] = 1; t[5] = 2). Sparse-mode tables
+-- are exact (a map miss IS absence); the dense blind spot is bounded
+-- by the amortized span. Equality stays out of the trap row (the
+-- nil-probe row, split-presence); the unary and store faces are the
+-- next slice.
+local t = {10, 20}
+local j = 100
+print(t[0] + 1)
+print(t[j] + 1)

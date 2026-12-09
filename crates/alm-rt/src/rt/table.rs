@@ -358,6 +358,7 @@ define_table_abi! {
     ptr_loads: [
         alm_tbl_get => get_core,
         alm_tbl_get_skey => get_skey_core,
+        alm_tbl_get_trap => get_trap_core,
     ],
     reg_stores: [
         alm_tbl_set_any => set_core(CellOwnership::BorrowedHandle),
@@ -669,6 +670,44 @@ pub(crate) unsafe fn get_core<C: CellRepr>(t: *mut AlmTable, index: i64) -> C {
     }
     if index < 0 || index >= tbl.len {
         return C::from_lane(0);
+    }
+    let ptr = unsafe { tbl.data.add(index as usize * C::ESIZE) };
+    unsafe { C::load_span(ptr) }
+}
+
+// Tier 3a (nil-presence-design §2, the typed-consumer row): the guarded
+// load. Verbatim get_core with every zero-fill miss swapped for the
+// fatal — the trap fires EXACTLY where the get would have rendered a
+// zero, so it can never fire on a cell the old read would have loaded
+// (no false traps, by construction). The wording is Lua's own, in the
+// runtime's user-death family (alm runtime error:). What stays outside
+// the trap's universe — documented, not accidental: the null-table
+// zero (this entry inherits the macro's null->0, matching get_core)
+// and the in-span reserve hole (a never-written cell and a cell
+// written zero are bit-identical, A1 F2 — the runtime cannot tell
+// them apart; both stay the zero-render law's jurisdiction until a
+// presence bit exists). The off-by-one class — the loop that reads
+// past the end — is exactly `index >= tbl.len` and dies here.
+pub(crate) unsafe fn get_trap_core<C: CellRepr>(t: *mut AlmTable, index: i64) -> C {
+    const NIL_ARITH: &str = "alm runtime error: attempt to perform arithmetic on a nil value";
+    let tbl = unsafe { &mut *t };
+
+    if is_str_key(index) {
+        alm_fatal!("{}", NIL_ARITH);
+    }
+
+    if tbl.mode == TableMode::Sparse {
+        return match tbl.sparse_entries().and_then(|m| m.get(&index)) {
+            Some(&lane) => C::from_lane(lane),
+            None => alm_fatal!("{}", NIL_ARITH),
+        };
+    }
+
+    if let Some(&lane) = tbl.dense_overflow().and_then(|m| m.get(&index)) {
+        return C::from_lane(lane);
+    }
+    if index < 0 || index >= tbl.len {
+        alm_fatal!("{}", NIL_ARITH);
     }
     let ptr = unsafe { tbl.data.add(index as usize * C::ESIZE) };
     unsafe { C::load_span(ptr) }

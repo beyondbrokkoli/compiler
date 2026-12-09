@@ -13,7 +13,7 @@ use decls::{ANCHOR_GAPS, ASYNC, PRINTS, SymId, Used, decl};
 use ops::{cmp_regs, emit_phi, floor_div_regs, math_regs, mod_regs, neg_regs};
 use seams::{assert_labels_closed, plan_seams};
 use std::collections::HashMap;
-use table::{emit_cell_get, emit_cell_set, emit_cell_set_fast, emit_move};
+use table::{emit_cell_get, emit_cell_get_trap, emit_cell_set, emit_cell_set_fast, emit_move};
 
 pub fn generate_llvm_ir(program: &IrProgram) -> Result<String, Vec<Diagnostic>> {
     let mut globals = String::new();
@@ -240,6 +240,15 @@ pub fn generate_llvm_ir(program: &IrProgram) -> Result<String, Vec<Diagnostic>> 
                 }
                 Instr::TableGet(g) => {
                     emit_cell_get(
+                        g,
+                        &mut allocas,
+                        &mut code,
+                        seam_plan.number(block.id, ii),
+                        &mut decls,
+                    );
+                }
+                Instr::TableGetTrap(g) => {
+                    emit_cell_get_trap(
                         g,
                         &mut allocas,
                         &mut code,

@@ -216,6 +216,37 @@ impl IrLowerer<'_> {
         E::any(Reg::new(target))
     }
 
+    // Tier 3a: the guarded load — the trap mint for a scalar face, the
+    // plain get for the faces arithmetic cannot consume (the honest
+    // downgrade, never a wrong trap).
+    pub(super) fn table_get_trap(
+        &mut self,
+        target: crate::ir::RegId,
+        table: Reg<Ptr>,
+        index: TableKey,
+        elem: &Ty,
+    ) -> AnyReg {
+        let out = match CellTy::of(elem) {
+            CellTy::Int => self.get_trap::<Int>(target, table, index),
+            CellTy::Float => self.get_trap::<Float>(target, table, index),
+            CellTy::Bool => self.get_trap::<Bool>(target, table, index),
+            CellTy::Ptr => self.get::<Ptr>(target, table, index),
+            CellTy::Byte => self.get::<Byte>(target, table, index),
+            CellTy::Any => self.get::<crate::ir::Any>(target, table, index),
+        };
+        string_repr(elem, out)
+    }
+
+    fn get_trap<E: CellRepr>(
+        &mut self,
+        target: crate::ir::RegId,
+        table: Reg<Ptr>,
+        index: TableKey,
+    ) -> AnyReg {
+        self.emit(mint::table_get_trap::<E>(Reg::new(target), table, index));
+        E::any(Reg::new(target))
+    }
+
     pub(super) fn emit_table_reserve(
         &mut self,
         table: Reg<Ptr>,

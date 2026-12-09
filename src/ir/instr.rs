@@ -101,6 +101,12 @@ pub enum Instr {
         count: i64,
     },
     TableGet(CellGet),
+    // Tier 3a: the guarded load — the same cell get, with the runtime's
+    // zero-fill misses swapped for the Lua-worded fatal. Minted only in
+    // bridges.rs (the sole-mint law) for reads the walk recorded as
+    // trap_reads (numeric-pair consumers of an Indeterminate read,
+    // --nil=minimal).
+    TableGetTrap(CellGet),
     TableReserve {
         table: Reg<Ptr>,
         bound: Reg<Int>,

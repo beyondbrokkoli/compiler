@@ -59,6 +59,53 @@ pub(super) fn emit_cell_get(
     }
 }
 
+// Tier 3a: the trap variant of emit_cell_get. The trap mint carries a
+// scalar target face (the lowerer only mints it for Int/Flt/Bool —
+// arithmetic on Str/Ptr refuses, so a ptr-face trap read is
+// unreachable); a ptr-face arrival here falls back to the plain get,
+// which zero-fills — the honest downgrade, never a wrong trap.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn emit_cell_get_trap(
+    g: &CellGet,
+    allocas: &mut String,
+    code: &mut String,
+    seam: usize,
+    decls: &mut Used,
+) {
+    match g {
+        CellGet::Int {
+            target,
+            table,
+            index,
+        } => emit_table_get_trap(target, table, index, allocas, code, seam, decls),
+        CellGet::Float {
+            target,
+            table,
+            index,
+        } => emit_table_get_trap(target, table, index, allocas, code, seam, decls),
+        CellGet::Bool {
+            target,
+            table,
+            index,
+        } => emit_table_get_trap(target, table, index, allocas, code, seam, decls),
+        CellGet::Ptr {
+            target,
+            table,
+            index,
+        } => emit_table_get(target, table, index, allocas, code, seam, decls),
+        CellGet::Byte {
+            target,
+            table,
+            index,
+        } => emit_table_get(target, table, index, allocas, code, seam, decls),
+        CellGet::Any {
+            target,
+            table,
+            index,
+        } => emit_table_get(target, table, index, allocas, code, seam, decls),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn emit_cell_set(
     table: &Reg<Ptr>,
@@ -169,6 +216,55 @@ pub(super) fn emit_table_get<E: Repr>(
     code.push_str(&format!(
         "  call void @{sym}(ptr %v{table}, i64 %v{index}, ptr %ts{f}.dst, i64 {esize})\n",
         sym = sym,
+        f = f,
+        table = table.id,
+        index = index.id(),
+        esize = E::esize()
+    ));
+
+    if E::IS_PACKED {
+        code.push_str(&format!(
+            "  %ts{f}.c = load i8, ptr %ts{f}.dst\n\
+               %v{target} = icmp ne i8 %ts{f}.c, 0\n",
+            f = f,
+            target = target.id
+        ));
+    } else {
+        code.push_str(&format!(
+            "  %v{target} = load {ety}, ptr %ts{f}.dst\n",
+            target = target.id,
+            ety = ety,
+            f = f
+        ));
+    }
+}
+
+// Tier 3a: the trap variant of the ptr-face get — the same call shape
+// as emit_table_get's ptr path, with the runtime's zero-fill misses
+// swapped for the Lua-worded fatal (alm_tbl_get_trap). The trap mint
+// carries a scalar target face (the lowerer only mints it for
+// Int/Flt/Bool — arithmetic on Str/Ptr refuses at the checker), which
+// is the ptr face; the Ptr/Byte/Any CellGet arms above fall back to
+// the plain get, the honest downgrade — never a wrong trap.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn emit_table_get_trap<E: Repr>(
+    target: &Reg<E>,
+    table: &Reg<Ptr>,
+    index: &TableKey,
+    allocas: &mut String,
+    code: &mut String,
+    seam: usize,
+    decls: &mut Used,
+) {
+    let ety = E::storage();
+    let f = seam;
+
+    decls.need(SymId::TblGetTrap);
+
+    allocas.push_str(&format!("  %ts{f}.dst = alloca {ety}\n", f = f, ety = ety));
+
+    code.push_str(&format!(
+        "  call void @alm_tbl_get_trap(ptr %v{table}, i64 %v{index}, ptr %ts{f}.dst, i64 {esize})\n",
         f = f,
         table = table.id,
         index = index.id(),

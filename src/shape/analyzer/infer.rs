@@ -898,6 +898,22 @@ impl Analyzer {
                     | BinOp::LessEq
                     | BinOp::GreaterEq => {
                         self.pin_numeric_pair(rec, left, &lt, right, &rt);
+                        // Tier 3a: a bracket read under a numeric pair
+                        // is a trap candidate — the runtime arbitrates
+                        // its presence at the guarded load (the trap
+                        // fires exactly where the plain get
+                        // zero-fills, so no present cell ever traps).
+                        // Equality stays out: it is the nil-probe
+                        // row, not the trap row. Gate only: the
+                        // default surface keeps the zero-render law
+                        // untouched (D1).
+                        if self.nil_gate() {
+                            for e in [left, right] {
+                                if matches!(**e, Expr::Index { .. }) {
+                                    self.reads.trap_read_candidates.insert(e.id());
+                                }
+                            }
+                        }
                     }
                     BinOp::Equal | BinOp::NotEqual => {
                         self.pin_scalar_pair(rec, left, &lt, right, &rt);

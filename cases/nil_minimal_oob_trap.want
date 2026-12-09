@@ -1,0 +1,18 @@
+# Tier 3a: the inline OOB trap for the typed consumer — the case
+# comment in the .lua carries the full law, including the trap's
+# documented universe (the in-span zeros stay silent; the predicate is
+# the design's own len formula). The default lane keeps the zero-render
+# law (11, then the silent 1 — pinned as the law's output); the toggle
+# lane is pinned by its own pins: the compile accepts
+# (alm@nil=minimal) and the run dies the Lua-worded nil-arithmetic
+# fatal (exe@nil=minimal). The Luas fail the source outright, so the
+# pair cannot arbitrate and oracle: lua-fails is declared; their
+# failure wordings are pinned plain.
+alm: accept
+exe: out /11/
+oracle: lua-fails
+lua54: fails /attempt to perform arithmetic on a nil value/
+luajit: fails /attempt to perform arithmetic on a nil value/
+alm@nil=minimal: accept
+exe@nil=minimal: fatal /attempt to perform arithmetic on a nil value/
+lanes: --nil=minimal

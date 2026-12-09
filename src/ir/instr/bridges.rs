@@ -263,6 +263,10 @@ pub fn table_get<E: CellRepr>(target: Reg<E>, table: Reg<Ptr>, key: TableKey) ->
     Instruction(Instr::TableGet(E::get(target, table, key)))
 }
 
+pub fn table_get_trap<E: CellRepr>(target: Reg<E>, table: Reg<Ptr>, key: TableKey) -> Instruction {
+    Instruction(Instr::TableGetTrap(E::get(target, table, key)))
+}
+
 pub fn table_set(
     table: Reg<Ptr>,
     key: TableKey,

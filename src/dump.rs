@@ -357,6 +357,13 @@ pub fn render_shape(facts: &ShapeFacts, ast: &[Stmt]) -> String {
         }
     }
 
+    if !facts.trap_reads.is_empty() {
+        emitf("trap-reads:".into());
+        for node in &facts.trap_reads {
+            emitf(format!("  trap @line {} (numeric pair)", line_of(*node)));
+        }
+    }
+
     if !facts.stored_ctor_parents.is_empty() {
         let list = facts
             .stored_ctor_parents

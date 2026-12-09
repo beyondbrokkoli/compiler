@@ -226,4 +226,20 @@ impl Analyzer {
         }
         out
     }
+
+    /// Tier 3a: the trap set — the numeric-pair consumers' bracket
+    /// reads that are NOT proven absent. A proven-absent operand
+    /// refuses at the checker (Any arithmetic), so subtracting
+    /// nil_reads keeps the universe equal to the consume. No per-site
+    /// pairs here: the trap is runtime-arbitrated, so the static
+    /// kills (escape, dyn write, row filter) do not apply — a killed
+    /// proof is exactly a read the runtime must arbitrate.
+    pub(super) fn evaluate_trap_reads(&self, nil_reads: &BTreeSet<NodeId>) -> BTreeSet<NodeId> {
+        self.reads
+            .trap_read_candidates
+            .iter()
+            .filter(|n| !nil_reads.contains(n))
+            .copied()
+            .collect()
+    }
 }

@@ -300,6 +300,10 @@ struct ReadSideState {
     nil_escaped: BTreeSet<usize>,
     nil_read_candidates: BTreeMap<NodeId, BTreeSet<(usize, facts::NilKey)>>,
     nil_read_poisoned: BTreeSet<NodeId>,
+    // Tier 3a: the numeric-pair consumers' bracket reads (see
+    // facts.rs trap_reads) — gated on --nil=minimal, empty on the
+    // default surface
+    trap_read_candidates: BTreeSet<NodeId>,
 }
 
 struct LayoutFactsState {
@@ -620,6 +624,7 @@ pub fn analyze(ctx: &AnalysisContext<'_>, walk_pins: bool, surface: &Surface) ->
             nil_escaped: BTreeSet::new(),
             nil_read_candidates: BTreeMap::new(),
             nil_read_poisoned: BTreeSet::new(),
+            trap_read_candidates: BTreeSet::new(),
         },
         layout: LayoutFactsState {
             name_dense: BTreeMap::new(),
@@ -701,6 +706,7 @@ pub fn analyze(ctx: &AnalysisContext<'_>, walk_pins: bool, surface: &Surface) ->
     // contributed, and the recorded pass below replays the same
     // converged events into idempotent unions.
     let nil_reads = a.evaluate_nil_reads();
+    let trap_reads = a.evaluate_trap_reads(&nil_reads);
 
     let adopt_lines: BTreeMap<String, usize> = {
         let mut m = BTreeMap::new();
@@ -827,7 +833,14 @@ pub fn analyze(ctx: &AnalysisContext<'_>, walk_pins: bool, surface: &Surface) ->
     omni::finish();
 
     let mut facts = a
-        .into_recorded(adopt_lines, static_elems, elems_diags, chk_facts, nil_reads)
+        .into_recorded(
+            adopt_lines,
+            static_elems,
+            elems_diags,
+            chk_facts,
+            nil_reads,
+            trap_reads,
+        )
         .into_facts();
     facts.fn_touched = ctx.fn_touched.clone();
     facts.check_row_reads();
@@ -917,6 +930,9 @@ struct Recorded {
     // evaluated pre-checker (the phase-order law above), carried here
     // so into_facts emits the same set the checker consumed
     nil_reads: BTreeSet<NodeId>,
+    // Tier 3a: the trap set, evaluated beside nil_reads (the lowerer's
+    // consume; the checker is not consulted)
+    trap_reads: BTreeSet<NodeId>,
 }
 
 impl Analyzer {
@@ -927,6 +943,7 @@ impl Analyzer {
         elems_diags: Vec<Diagnostic>,
         chk: checker::CheckFacts,
         nil_reads: BTreeSet<NodeId>,
+        trap_reads: BTreeSet<NodeId>,
     ) -> Recorded {
         Recorded {
             ledger: self.ledger,
@@ -944,6 +961,7 @@ impl Analyzer {
             elems_diags,
             chk,
             nil_reads,
+            trap_reads,
         }
     }
 
@@ -1015,6 +1033,7 @@ impl Recorded {
         diagnostics.append(&mut self.chk.diagnostics);
 
         let nil_reads = self.nil_reads;
+        let trap_reads = self.trap_reads;
 
         let substitutions = self.lattice.unknowns.take_subs();
 
@@ -1070,6 +1089,7 @@ impl Recorded {
             nil_escaped: std::mem::take(&mut self.reads.nil_escaped),
             nil_read_candidates: std::mem::take(&mut self.reads.nil_read_candidates),
             nil_reads,
+            trap_reads,
             eq_folds: self.chk.eq_folds,
             cell_children,
             fn_scope_keys: self.fn_scope_keys,
