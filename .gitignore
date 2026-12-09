@@ -6,3 +6,4 @@ alm_out
 .alm_rt_trace.bin
 *.md
 !README.md
+/benches/

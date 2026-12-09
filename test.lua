@@ -82,18 +82,33 @@
 --   luajit: runs | out /pat/ | fails /pat/
 --   pair: agree | split
 --   split: <divergence id from the catalog>
+--   split@<lane>: <divergence id from the catalog>   (Card 22: the
+--     per-lane split pin — the named lane's divergence is excused by
+--     its own law, not by the default lane's stdout matching. The
+--     selector is one of this case's labels, validated like the
+--     alm@/exe@ selectors; `?` grades red like split: ?. The Anchor
+--     Law: a non-default split@<lane> carrying a real id requires
+--     exe@<lane>: out /pat/ on the same lane — the anchor is what
+--     pins the excused output, since the sibling rule (the lane's
+--     stdout == the default lane's) cannot hold on an opt-in lane.
+--     split: and split@default: are the same pin; both at once is a
+--     load error. A split@ whose law does not apply to its lane's
+--     surface grades split:?, red, like any unnamed split.)
 --   stable: refuse | agree      (matrix law: holds on every lane)
 --   matrix: full | minimal | off
 --   lanes: <flagset>[, <flagset>…]  (explicit lanes; excludes matrix:)
 --   shift: on | off             (default on; off = every lane verbatim)
 --   oracle: lua-fails           (declared when both Luas fail the source)
 -- alm/exe/split are judged on the default lane; stable on all lanes;
--- an @-pinned lane is judged by its own pin. A split is green only
--- where the .want pins its catalog id AND the
--- excused lane's stdout matches the default lane's — an unpinned
--- mismatch is split:?, red, on every lane. One surviving interpreter
--- arbitrates too (verdict agree-one, tallied apart); pair-none — both
--- Luas failing the source — needs `oracle: lua-fails` declared.
+-- an @-pinned lane is judged by its own pin (a split@<lane> excuses
+-- its own lane's divergence through its own law, anchored by that
+-- lane's exe@ pin). A split is green only
+-- where the .want pins its catalog id AND — for the default-scoped
+-- split: — the excused lane's stdout matches the default lane's; an
+-- unpinned mismatch is split:?, red, on every lane. One surviving
+-- interpreter arbitrates too (verdict agree-one, tallied apart);
+-- pair-none — both Luas failing the source — needs `oracle: lua-fails`
+-- declared.
 --
 -- Usage:
 --   lua test.lua                 gate: every case, its full matrix
@@ -646,13 +661,17 @@ end
 -- ---------------------------------------------------------------- catalog
 -- The lawful splits. A split verdict is green only where the case's
 -- .want pins the law's id (the lead's per-case grant, never a rig
--- blanket) AND the pinned id applies to that lane AND the excused
--- lane's stdout matches the default lane's — a catalogued split cannot
--- excuse a different wrong answer on a sibling lane. An unpinned
--- mismatch is split:?, red. `closes` names the surface setting(s)
--- whose presence in a lane closes the divergence (the law applies to
--- lanes lacking all of them); an entry without `closes` applies
--- everywhere. A pinned id that no lane ever needs stays idle — that
+-- blanket) AND the pinned id applies to that lane AND — for the
+-- default-scoped split: — the excused lane's stdout matches the
+-- default lane's; a split@<lane> pin is anchored instead by that
+-- lane's own exe@<lane>: out pin (Card 22's Anchor Law). A catalogued
+-- split cannot excuse a different wrong answer on a sibling lane. An
+-- unpinned mismatch is split:?, red. `closes` names the surface
+-- setting(s) whose presence in a lane closes the divergence (the law
+-- applies to lanes lacking all of them); `opens` (Card 22) names the
+-- setting(s) whose presence a lane requires for the law to apply at
+-- all; an entry with neither applies everywhere. A pinned id that no
+-- lane ever needs stays idle — that
 -- is the point: the law is on record, the pardon is hand-granted.
 
 local CATALOG = {
@@ -673,6 +692,12 @@ local CATALOG = {
     law = "an Any cell's Int == Flt stays false — the dialect's strict "
       .. "numeric separation; the Luas cross the int/float line (NaN64 Ruling 2)",
   },
+  { id = "in-span-hole",
+    law = "a dynamic read landing inside an unwritten dense span slot "
+      .. "(the amortized growth tail or the reserve hole) answers PRESENT "
+      .. "and loads the zeroed cell — A1 F2, a dialect law no surface "
+      .. "closes (D1-rulings.md Q4; pack-d1.md §5.3)",
+  },
 }
 
 -- the catalog is indexed once at load: ids are unique and never "?"
@@ -687,27 +712,67 @@ for _, e in ipairs(CATALOG) do
   if CATALOG_BY_ID[e.id] then
     die("duplicate catalog id '" .. e.id .. "'")
   end
-  e.close_tokens = {}
-  if e.closes then
-    for tok in e.closes:gmatch("%S+") do
-      if not tok:match("^%-%-%S+=") then
-        die("catalog entry '" .. e.id .. "': bad closes token '" .. tok .. "'")
+  -- Card 22: the `opens` family, symmetric with `closes`. A law may
+  -- scope itself positively — applies only where the tokens are
+  -- PRESENT — which is how `zero-render-absent` re-homes onto the
+  -- `--nil=zero` surface at the flip (Card 23; D1-rulings.md §3
+  -- amendment 2: a closes-only law cannot exclude the post-flip
+  -- default lane, whose surface set is empty). No entry rides opens
+  -- yet; the polarity guard below exercises the machinery so it does
+  -- not land untested.
+  e.open_tokens, e.close_tokens = {}, {}
+  for _, spec in ipairs({ { field = "opens", dst = e.open_tokens },
+                          { field = "closes", dst = e.close_tokens } }) do
+    if e[spec.field] then
+      for tok in e[spec.field]:gmatch("%S+") do
+        if not tok:match("^%-%-%S+=") then
+          die("catalog entry '" .. e.id .. "': bad " .. spec.field
+            .. " token '" .. tok .. "'")
+        end
+        spec.dst[#spec.dst + 1] = tok
       end
-      e.close_tokens[#e.close_tokens + 1] = tok
     end
   end
   CATALOG_BY_ID[e.id] = e
 end
 
--- Every entry whose closing settings are all absent from the lane's
--- surface applies to it; unconditional entries apply everywhere.
+-- Every entry whose opening settings are all present and whose closing
+-- settings are all absent from the lane's surface applies to it;
+-- unconditional entries (neither field) apply everywhere.
 local function catalog_applies(id, surface)
   local e = CATALOG_BY_ID[id]
   if not e then return false end
+  for _, tok in ipairs(e.open_tokens) do
+    if not surface[tok] then return false end
+  end
   for _, tok in ipairs(e.close_tokens) do
     if surface[tok] then return false end
   end
   return true
+end
+
+-- load-time polarity guard: the matcher's two token families must
+-- answer exactly as the comment above says. The synthetic probe entry
+-- exercises the opens family (no live entry rides it until the flip)
+-- and is removed before any case can name it.
+do
+  local e = { id = "@polarity-probe", open_tokens = { "--nil=zero" },
+              close_tokens = { "--nil=minimal" } }
+  CATALOG_BY_ID[e.id] = e
+  assert(not catalog_applies("@polarity-probe", {}),
+    "opens must require its tokens present")
+  assert(catalog_applies("@polarity-probe", { ["--nil=zero"] = true }),
+    "opens must apply where its tokens are present")
+  assert(not catalog_applies("@polarity-probe",
+    { ["--nil=zero"] = true, ["--nil=minimal"] = true }),
+    "closes must close the law even where opens holds")
+  CATALOG_BY_ID[e.id] = nil
+  assert(catalog_applies("in-span-hole", {}),
+    "in-span-hole is a dialect law — it applies on every surface")
+  assert(catalog_applies("base0-rows", {}),
+    "a closes law applies where its tokens are absent")
+  assert(not catalog_applies("base0-rows", { ["--index-base=1"] = true }),
+    "a closes law closes where its tokens are present")
 end
 
 -- ---------------------------------------------------------------- want
@@ -849,7 +914,7 @@ end
 local function load_want(name)
   local f = io.open(CASES .. "/" .. name .. ".want", "r")
   if not f then return nil end
-  local w = { matrix = "full", alm_at = {}, exe_at = {} }
+  local w = { matrix = "full", alm_at = {}, exe_at = {}, split_at = {} }
   local seen = {}
   local ln = 0
   for line in f:lines() do
@@ -872,9 +937,19 @@ local function load_want(name)
       -- selects fine — the body just may not carry a colon itself
       -- (the lex quirk every directive shares).
       local lbase, lsel = key:match("^([%a]+)@(.+)$")
-      if lbase == "alm" or lbase == "exe" then
-        local tbl = lbase == "alm" and w.alm_at or w.exe_at
-        if lbase == "alm" then
+      if lbase == "alm" or lbase == "exe" or lbase == "split" then
+        local tbl = lbase == "alm" and w.alm_at
+          or lbase == "exe" and w.exe_at or w.split_at
+        if lbase == "split" then
+          -- Card 22: the per-lane split pin. The id must exist in the
+          -- catalog (or be `?`, which grades red in judge like the
+          -- unnamed `split: ?`); the selector is validated against the
+          -- lane list after load, beside the alm@/exe@ selectors.
+          if rest ~= "?" and not CATALOG_BY_ID[rest] then
+            die(name .. ".want line " .. ln .. ": unknown split id '" .. rest .. "'")
+          end
+          tbl[lsel] = rest
+        elseif lbase == "alm" then
           if rest == "accept" then
             tbl[lsel] = { kind = "accept" }
           else
@@ -962,12 +1037,32 @@ local function load_want(name)
     end
   end
   f:close()
+  -- Card 22: the split@ laws. `split:` and `split@default:` are the
+  -- same pin on the same lane — both at once is a config error, not a
+  -- silent last-one-wins. And the Anchor Law: a non-default
+  -- split@<lane> pardon cannot be checked against the default lane's
+  -- stdout (the sibling rule's guard is meaningless on an opt-in
+  -- lane), so the excused output must be pinned outright —
+  -- exe@<lane>: out /pat/ on the same lane grades it, and a split@
+  -- without its anchor would excuse whatever the lane printed.
+  if w.split_id and w.split_at["default"] then
+    die(name .. ".want: duplicate default split (both split: and split@default:)")
+  end
+  for sel, sid in pairs(w.split_at) do
+    if sel ~= "default" and sid ~= "?" then
+      local ep = w.exe_at[sel]
+      if not ep or ep.kind ~= "out" then
+        die(name .. ".want: split@" .. sel .. ": " .. sid
+          .. " requires exe@" .. sel .. ": out /pat/ to anchor the excused output")
+      end
+    end
+  end
   return w
 end
 
 -- ---------------------------------------------------------------- observe
 
-local function verdict_of(check, run, pair, surface, check_only, pinned, default_out)
+local function verdict_of(check, run, pair, surface, check_only, pinned, lane_pin, default_out)
   if check.kind == "ice" then return "ice" end
   -- a hung compile is its own verdict, before the refusal path can
   -- dress it as a message-less refusal
@@ -977,6 +1072,14 @@ local function verdict_of(check, run, pair, surface, check_only, pinned, default
   if run.kind ~= "ran" then return run.kind end
   if pair.kind ~= "consensus" then return pair.kind end
   if run.out == pair.out then return pair.sole and "agree-one" or "agree" end
+  -- Card 22: the per-lane split pin (split@<lane>) answers first. The
+  -- Anchor Law pinned this lane's excused output at load (exe@<lane>:
+  -- out /pat/), so the pardon needs no default_out comparison — the
+  -- anchor's own grading is what holds the lane to its pin. A `?` id
+  -- never pardons: it falls through to split:? below.
+  if lane_pin and lane_pin ~= "?" and catalog_applies(lane_pin, surface) then
+    return "split:" .. lane_pin
+  end
   -- the pardon is hand-granted and narrow: the .want pins the law, the
   -- law applies to this lane, and the lane's stdout matches the
   -- default lane's — a catalogued split cannot excuse a different
@@ -987,7 +1090,7 @@ local function verdict_of(check, run, pair, surface, check_only, pinned, default
   return "split:?"
 end
 
-local function observe(name, src, arb, luaarb, lanes, check_only, pinned)
+local function observe(name, src, arb, luaarb, lanes, check_only, pinned, pinned_at)
   ensure_scratch()
   -- the workdir is PID-scoped and wiped at the start of every observe;
   -- whether it survives the case is the caller's law (a red case keeps
@@ -1036,10 +1139,12 @@ local function observe(name, src, arb, luaarb, lanes, check_only, pinned)
     details[ci] = { combo = combo, surface = surface, check = check, run = run }
   end
   -- verdicts second pass: the sibling rule needs the default lane's
-  -- stdout (details[1] is the default lane)
+  -- stdout (details[1] is the default lane), and a per-lane split pin
+  -- rides the lane's own label (Card 22)
   local dout = details[1].run and details[1].run.kind == "ran" and details[1].run.out
   for _, dt in ipairs(details) do
-    dt.v = verdict_of(dt.check, dt.run, pair, dt.surface, check_only, pinned, dout)
+    local lane_pin = pinned_at and pinned_at[dt.combo.label] or nil
+    dt.v = verdict_of(dt.check, dt.run, pair, dt.surface, check_only, pinned, lane_pin, dout)
   end
   return { l54 = l54, ljit = ljit, pair = pair, details = details }
 end
@@ -1119,7 +1224,7 @@ local function judge(want, obs, check_only, add, note)
 
   if check_only then
     if want.exe or want.pair or want.split_id or want.stable == "agree"
-      or next(want.alm_at) or next(want.exe_at) then
+      or next(want.alm_at) or next(want.exe_at) or next(want.split_at) then
       note("check-only: exe/pair/split/agree/@-lane pins were not verified this run")
     end
     return
@@ -1233,6 +1338,11 @@ local function judge(want, obs, check_only, add, note)
   if want.split_id == "?" then
     add("split: ? — name the law in test.lua's catalog, then pin its id here")
   end
+  for sel, sid in pairs(want.split_at) do
+    if sid == "?" then
+      add("split@" .. sel .. ": ? — name the law in test.lua's catalog, then pin its id here")
+    end
+  end
 
   if want.stable == "agree" then
     for _, dt in ipairs(obs.details) do
@@ -1246,7 +1356,11 @@ local function judge(want, obs, check_only, add, note)
     local where = "lane [" .. dt.combo.label .. "]"
     if dt.v == "split:?" then
       local why = ""
-      if want.split_id and want.split_id ~= "?" then
+      local lane_sid = want.split_at[dt.combo.label]
+      if lane_sid and lane_sid ~= "?" then
+        why = " (split@" .. dt.combo.label .. ": " .. lane_sid
+          .. " is pinned but does not apply to this lane's surface)"
+      elseif want.split_id and want.split_id ~= "?" then
         why = " (split: " .. want.split_id .. " is pinned but does not excuse this lane"
           .. " — the law is not applicable here, or the lane's stdout differs from the default lane's)"
       end
@@ -1582,7 +1696,8 @@ for _, n in ipairs(names) do
   if want then
     local labels = {}
     for _, c in ipairs(lanedef) do labels[c.label] = true end
-    for base, tbl in pairs({ alm = want.alm_at, exe = want.exe_at }) do
+    for base, tbl in pairs({ alm = want.alm_at, exe = want.exe_at,
+                             split = want.split_at }) do
       for sel in pairs(tbl) do
         if not labels[sel] then
           local list = {}
@@ -1594,7 +1709,8 @@ for _, n in ipairs(names) do
       end
     end
   end
-  local obs = observe(n, src, arb, luaarb, lanedef, check_only, pinned)
+  local obs = observe(n, src, arb, luaarb, lanedef, check_only, pinned,
+    want and want.split_at or nil)
   lanes_total = lanes_total + #obs.details
 
   local problems, notes = {}, {}
