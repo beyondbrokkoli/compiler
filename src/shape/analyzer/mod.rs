@@ -252,6 +252,16 @@ struct OwnershipState {
     // the generation archive, and its cell keeps owning the row its
     // captures read.
     assign_rebinds: BTreeSet<String>,
+    // The capture-sever poison suppresses a captured binding's own
+    // death free (the possibly-moved law — the outer name's register
+    // IS the cell after boxing), and the cell is a borrower (the name
+    // was value-rebound, Card 6's demotion), so the cell's final
+    // content has no freer at the scope exit. The lowerer's env-drain
+    // owns it instead: it reads the cell's slot back and frees the
+    // content when the last env holding the cell dies. Keyed by the
+    // walk depth the binding died at, matching the lowerer's captured
+    // set's precision.
+    poisoned_cell_frees: BTreeSet<(usize, String)>,
     arm_free_sites: BTreeMap<NodeId, Vec<super::facts::ArmFreeEntry>>,
     arm_rebind_frees: BTreeMap<NodeId, Vec<super::facts::ArmFreeEntry>>,
     arm_do_exit_frees: BTreeMap<(NodeId, u8), Vec<super::facts::ArmFreeEntry>>,
@@ -264,6 +274,14 @@ struct HoldsState {
     num_assigns: BTreeMap<String, Vec<NumExpr>>,
     nil_severed: BTreeMap<String, BTreeSet<usize>>,
     moved_severed: BTreeMap<String, BTreeSet<usize>>,
+    // The capture sever's own archive (the alm_bridge leak class): the
+    // real sites a captured binding held when sever_creation_captures
+    // poisoned it. The poison erases the shape, so a later rebind's
+    // rebind_death sees no displaced sites — this archive is the
+    // grant's trigger. A MOVE poison must never grant (the receiver
+    // owns the moved value), which is why this is separate from
+    // moved_severed.
+    capture_severed: BTreeMap<String, BTreeSet<usize>>,
 }
 
 struct ReadSideState {
@@ -574,6 +592,7 @@ pub fn analyze(ctx: &AnalysisContext<'_>, walk_pins: bool, surface: &Surface) ->
             rebind_releases: BTreeMap::new(),
             rebind_release_keeps: BTreeMap::new(),
             assign_rebinds: BTreeSet::new(),
+            poisoned_cell_frees: BTreeSet::new(),
             arm_free_sites: BTreeMap::new(),
             arm_rebind_frees: BTreeMap::new(),
             arm_do_exit_frees: BTreeMap::new(),
@@ -585,6 +604,7 @@ pub fn analyze(ctx: &AnalysisContext<'_>, walk_pins: bool, surface: &Surface) ->
             num_assigns: BTreeMap::new(),
             nil_severed: BTreeMap::new(),
             moved_severed: BTreeMap::new(),
+            capture_severed: BTreeMap::new(),
         },
         reads: ReadSideState {
             tbl_value_stores: BTreeSet::new(),
@@ -1063,6 +1083,7 @@ impl Recorded {
             rebind_releases: self.own.rebind_releases,
             rebind_release_keeps: self.own.rebind_release_keeps,
             assign_rebinds: self.own.assign_rebinds,
+            poisoned_cell_frees: std::mem::take(&mut self.own.poisoned_cell_frees),
             arm_free_sites: self.own.arm_free_sites,
             arm_rebind_frees: self.own.arm_rebind_frees,
             arm_do_exit_frees: self.own.arm_do_exit_frees,

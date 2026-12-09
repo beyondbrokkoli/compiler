@@ -220,6 +220,13 @@ pub struct ShapeFacts {
     // arm's shadow displacements are deliberately absent; see the
     // OwnershipState note).
     pub assign_rebinds: BTreeSet<String>,
+    // The capture-sever poison suppressed these bindings' own death
+    // frees (the possibly-moved law) while their cells are borrowers
+    // (the names were value-rebound): the cell's final content's freer
+    // is the lowerer's env-drain, which reads the cell's slot back and
+    // frees it when the last env holding the cell dies. Keyed by the
+    // walk depth the binding died at.
+    pub poisoned_cell_frees: BTreeSet<(usize, String)>,
     pub arm_free_sites: BTreeMap<NodeId, Vec<ArmFreeEntry>>,
     pub arm_rebind_frees: BTreeMap<NodeId, Vec<ArmFreeEntry>>,
     pub arm_do_exit_frees: BTreeMap<(NodeId, u8), Vec<ArmFreeEntry>>,

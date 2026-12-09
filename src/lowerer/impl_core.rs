@@ -27,6 +27,7 @@ impl<'a> IrLowerer<'a> {
             env_regs: Vec::new(),
             reg_len_policies: BTreeMap::new(),
             binding_cells: BTreeMap::new(),
+            cell_contents: BTreeMap::new(),
             rebound: shape.assign_rebinds.clone(),
             fn_frames: Vec::new(),
             captured: shape
@@ -52,14 +53,41 @@ impl<'a> IrLowerer<'a> {
             .collect();
         for cell in dead {
             self.binding_cells.remove(&cell.id);
+            self.free_cell_content(&cell);
             self.emit(bridges::table_free(cell));
         }
+    }
+
+    // A borrower cell's content has no runtime walk (the
+    // contains_tables flag is clear, Card 6's demotion); its freer is
+    // the walk's own death free — which the capture-sever poison
+    // suppresses (the possibly-moved law: the outer name's register IS
+    // the cell after boxing). For the bindings the walk named in
+    // poisoned_cell_frees, the cell's death lane reads the slot back
+    // and frees the content instead, so the last env holding the cell
+    // retires the value exactly once. An owner cell's content rides the
+    // runtime's own walk — never touched here; a borrower cell whose
+    // death free the walk DID plan is also never touched here (the
+    // poison is the gate).
+    fn free_cell_content(&mut self, cell: &Reg<Ptr>) {
+        let Some((depth, name, ty)) = self.cell_contents.get(&cell.id).cloned() else {
+            return;
+        };
+        if !self.shape.poisoned_cell_frees.contains(&(depth, name)) {
+            return;
+        }
+        let idx = self.next_reg();
+        self.emit(bridges::load_int(Reg::new(idx), 0));
+        let row = self.next_reg();
+        self.table_get(row, *cell, TableKey::Int(Reg::new(idx)), &ty);
+        self.emit(bridges::table_free(Reg::<Ptr>::new(row)));
     }
 
     pub(super) fn emit_return_path_drain(&mut self) {
         let envs = self.env_regs.clone();
         for (i, env) in envs.iter().enumerate() {
             let mut keeps: Vec<Reg<Ptr>> = Vec::new();
+            let mut dying_cells: Vec<Reg<Ptr>> = Vec::new();
             for (&cell_id, holders) in &self.binding_cells {
                 let held_here = holders.iter().any(|e| e.id == env.id);
                 let held_later_prefix = holders
@@ -67,7 +95,14 @@ impl<'a> IrLowerer<'a> {
                     .any(|e| envs[i + 1..].iter().any(|later| later.id == e.id));
                 if held_here && held_later_prefix {
                     keeps.push(Reg::new(cell_id));
+                } else if held_here {
+                    dying_cells.push(Reg::new(cell_id));
                 }
+            }
+            // the borrower cells this env's free will reclaim retire
+            // their contents first (the read-back needs the cell alive)
+            for cell in &dying_cells {
+                self.free_cell_content(cell);
             }
             if keeps.is_empty() {
                 self.emit(bridges::table_free(*env));
@@ -84,6 +119,7 @@ impl<'a> IrLowerer<'a> {
             .map(|(&id, _)| Reg::<Ptr>::new(id))
             .collect();
         for cell in orphans {
+            self.free_cell_content(&cell);
             self.emit(bridges::table_free(cell));
         }
     }
@@ -109,7 +145,9 @@ impl<'a> IrLowerer<'a> {
                     .any(|h| self.env_regs.iter().any(|e| e.id == h.id))
             });
             if !held_live {
-                self.emit(bridges::table_free(Reg::<Ptr>::new(cell_id)));
+                let cell = Reg::<Ptr>::new(cell_id);
+                self.free_cell_content(&cell);
+                self.emit(bridges::table_free(cell));
             }
         }
     }
@@ -452,6 +490,7 @@ impl<'a> IrLowerer<'a> {
         let envs = std::mem::take(&mut self.env_regs);
         for (i, env) in envs.iter().enumerate() {
             let mut keeps: Vec<Reg<Ptr>> = Vec::new();
+            let mut dying_cells: Vec<Reg<Ptr>> = Vec::new();
             for (&cell_id, holders) in self.binding_cells.iter() {
                 let held_here = holders.iter().any(|e| e.id == env.id);
                 let held_later = holders
@@ -459,7 +498,12 @@ impl<'a> IrLowerer<'a> {
                     .any(|e| envs[i + 1..].iter().any(|later| later.id == e.id));
                 if held_here && held_later {
                     keeps.push(Reg::new(cell_id));
+                } else if held_here {
+                    dying_cells.push(Reg::new(cell_id));
                 }
+            }
+            for cell in &dying_cells {
+                self.free_cell_content(cell);
             }
             if keeps.is_empty() {
                 self.emit(bridges::table_free(*env));
@@ -475,6 +519,7 @@ impl<'a> IrLowerer<'a> {
             .collect();
         for cell in unheld {
             self.binding_cells.remove(&cell.id);
+            self.free_cell_content(&cell);
             self.emit(bridges::table_free(cell));
         }
         Ok(())
@@ -592,6 +637,10 @@ impl<'a> IrLowerer<'a> {
             self.emit(bridges::load_int(Reg::new(idx), 0));
             self.table_set(box_reg, TableKey::Int(Reg::new(idx)), reg, &ty)?;
             self.binding_cells.insert(box_id, Vec::new());
+            if !owns && matches!(ty, Ty::Tbl(_)) {
+                self.cell_contents
+                    .insert(box_id, (self.cur_walk_depth(), name.clone(), ty.clone()));
+            }
             self.scope_cells
                 .last_mut()
                 .expect("scopes and scope_cells stay index-aligned")

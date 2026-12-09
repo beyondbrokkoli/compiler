@@ -345,6 +345,25 @@ impl Analyzer {
             return;
         }
         for (d, cap) in &severed {
+            // the capture-sever archive: the binding's real sites, read
+            // BEFORE the poison erases them — a later rebind's
+            // rebind_death consults this archive for the displaced
+            // value's release (the poison left it nothing to grant)
+            if let Ok((_, bind)) = self.resolve(cap) {
+                let sites: BTreeSet<usize> = bind
+                    .aliases
+                    .iter()
+                    .copied()
+                    .filter(|s| !is_root(s) && !is_ghost(s))
+                    .collect();
+                if !sites.is_empty() {
+                    self.holds
+                        .capture_severed
+                        .entry(cap.clone())
+                        .or_default()
+                        .extend(sites);
+                }
+            }
             self.poison_moved(*d, cap);
         }
         if rec.on() {

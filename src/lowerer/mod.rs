@@ -126,6 +126,12 @@ pub struct IrLowerer<'a> {
     // the row deaths instead, and the cell's own walk must not claim
     // anything a later store may borrow.
     rebound: BTreeSet<String>,
+    // The borrower cells' register faces: cell -> (walk depth, name,
+    // content ty). A borrower cell's content has no runtime walk (the
+    // contains_tables flag is clear, Card 6's demotion); its freer is
+    // the env-drain's read-back when the walk's own death free was
+    // poison-suppressed (the facts' poisoned_cell_frees gate).
+    cell_contents: BTreeMap<RegId, (usize, String, Ty)>,
     scope_cells: Vec<BTreeSet<RegId>>,
     // same-scope shadows archive the displaced Local under its
     // generation: a capture pinned at a closure's creation still reads

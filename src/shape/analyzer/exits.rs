@@ -36,6 +36,25 @@ impl Analyzer {
     > {
         let dying = self.walk.scopes[depth].clone();
         let mut arm_frees: Vec<super::facts::ArmFreeEntry> = Vec::new();
+        for (name, bind) in &dying {
+            // The capture-sever or move poison suppressed this binding's
+            // own death free (the possibly-moved law — the outer name's
+            // register IS the cell after boxing). If the binding's cell
+            // is a BORROWER (the lowerer's registry knows: the
+            // initializer was not its own construction, or a rebind
+            // demoted it — Card 6), the cell's final content would have
+            // no freer at all: the lowerer's env-drain owns it instead,
+            // reading the cell's slot back and freeing the content when
+            // the last env holding the cell dies. A binding whose death
+            // free the walk DID plan is never named here, so the drain
+            // cannot double-free it — the poison is the walk-side gate,
+            // the registry the borrower-side one.
+            if bind.shape.aliases.contains(&MOVED_ROOT)
+                && self.fn_captures.values().any(|caps| caps.contains(name))
+            {
+                self.own.poisoned_cell_frees.insert((depth, name.clone()));
+            }
+        }
 
         struct Batch {
             name: String,

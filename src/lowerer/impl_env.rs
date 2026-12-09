@@ -110,6 +110,10 @@ impl<'a> IrLowerer<'a> {
                 self.emit(bridges::load_int(Reg::new(idx), 0));
                 self.table_set(box_reg, TableKey::Int(Reg::new(idx)), local.reg, &ty)?;
                 self.binding_cells.insert(box_id, vec![env]);
+                if matches!(ty, Ty::Tbl(_)) {
+                    self.cell_contents
+                        .insert(box_id, (depth, name.clone(), ty.clone()));
+                }
                 self.table_set(
                     env,
                     TableKey::Str(Reg::new(key)),
