@@ -293,7 +293,11 @@ pub struct ShapeFacts {
     // int key and a scalar face. Runtime-arbitrated: the trap fires
     // exactly where the plain get would zero-fill, so no present cell
     // ever traps. Equality/concat stay out (the nil-probe row, not the
-    // trap row); the unary and store faces are the next slice.
+    // trap row). Tier 3b-iv landed the unary face: the UnOp::Neg arm
+    // records the negation's direct operand (an Expr::Index read only —
+    // -f(t[j]) is a Call, f(nil) is legal Lua; Field stays out). The
+    // store face stays owed (Card 19 — waits on the lead's Q10
+    // ruling).
     pub trap_reads: BTreeSet<NodeId>,
     // Tier 3b-i (nil-presence-design §2, the nil-probe row —
     // split-presence): the bracket reads the nil literal is compared

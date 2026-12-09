@@ -1,0 +1,31 @@
+-- Tier 3b-iv (nil-presence-design §2, the typed-consumer row): the
+-- trap's unary face. -t[j] is arithmetic on the read — the same crash
+-- consumer class the numeric pairs own (Card 16) — so the walk's
+-- UnOp::Neg arm records its direct operand in trap_read_candidates
+-- (--nil=minimal only, Expr::Index gate). Everything downstream rides
+-- unchanged: the evaluation subtracts nil_reads (a proven-absent
+-- operand types Any and refuses at the checker — "unary '-' requires a
+-- numeric operand"), and the lowerer's Index arm consumes trap_reads
+-- regardless of which consumer recorded the node, so the guarded load
+-- (alm_tbl_get_trap) mints here exactly as it does under a numeric
+-- pair. The runtime's NIL_ARITH wording is already Lua-exact for -nil,
+-- so zero IR, runtime, or rt_abi movement. On the default surface the
+-- read still renders 0 and the negation proceeds — the zero-render
+-- law's own jurisdiction, pinned here as the law's output. Under
+-- --nil=minimal the compile accepts and the run dies the Lua-worded
+-- fatal; the Luas fail the source outright (t[j] is nil in their
+-- 1-based reading), so the case declares oracle: lua-fails and the
+-- per-lane pins carry the grading (criterion 6's machinery). The
+-- trap's universe rides verbatim from Card 16 (nil_minimal_oob_trap):
+-- the predicate is the design's own len formula against the physical
+-- span — in-span zeros (the amortized growth tail, the reserve hole)
+-- stay silent (A1 F2: a never-written cell and a cell written zero are
+-- bit-identical); sparse-mode tables are exact. Only the negation's
+-- DIRECT operand records: -f(t[j]) is a Call, not an Index — f(nil) is
+-- legal Lua that may return a number without arithmetic on its arg.
+-- Field (-t.k) stays out everywhere (the str lane's key-lane check
+-- eats a dot read). The store face (t[i] = u[j]) stays owed — Card 19,
+-- waits on the lead's Q10 ruling.
+local t = {10, 20}
+local j = 100
+print(-t[j])

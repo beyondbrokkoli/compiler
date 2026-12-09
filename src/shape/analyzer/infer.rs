@@ -973,6 +973,27 @@ impl Analyzer {
                 match op {
                     UnOp::Neg => {
                         self.pin_int_use(rec, expr, &t);
+                        // Tier 3b-iv: the trap's unary face — a bracket
+                        // read under unary negation is a trap
+                        // candidate: -t[j] is arithmetic on the read,
+                        // the crash consumer class the numeric pairs
+                        // own (the runtime's NIL_ARITH wording is
+                        // already Lua-exact for -nil). The record keys
+                        // on the read's own node id — the evaluation
+                        // subtracts nil_reads (a proven-absent operand
+                        // types Any and refuses at the checker) and the
+                        // lowerer's Index arm consumes trap_reads
+                        // regardless of which consumer recorded the
+                        // node. Only the direct operand records:
+                        // -f(t[j]) is a Call, not an Index — f(nil) is
+                        // legal Lua that may return a number without
+                        // arithmetic on its arg. Field stays out
+                        // everywhere (the str lane). Gate only: the
+                        // default surface keeps the zero-render law
+                        // untouched (D1).
+                        if self.nil_gate() && matches!(**expr, Expr::Index { .. }) {
+                            self.reads.trap_read_candidates.insert(expr.id());
+                        }
                         if let Some(k) = self.computed_neg_scalar(rec, expr, &t) {
                             return Ok((k, BTreeSet::new(), BTreeMap::new()));
                         }

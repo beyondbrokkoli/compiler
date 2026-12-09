@@ -23,8 +23,10 @@
 -- falsely fire on t[5] after t[0] = 1; t[5] = 2). Sparse-mode tables
 -- are exact (a map miss IS absence); the dense blind spot is bounded
 -- by the amortized span. Equality stays out of the trap row (the
--- nil-probe row, split-presence); the unary and store faces are the
--- next slice.
+-- nil-probe row, split-presence). Tier 3b-iv landed the unary face
+-- (nil_minimal_neg_trap — the UnOp::Neg arm records the negation's
+-- direct operand); the store face stays owed (Card 19, waits on the
+-- lead's Q10 ruling).
 local t = {10, 20}
 local j = 100
 print(t[0] + 1)
