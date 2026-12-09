@@ -1,0 +1,18 @@
+# Card 23 (Q3): the preset/nil conflict — all three presets imply
+# --nil=minimal post-flip, so --nil=zero beside any of them refuses via
+# PresetState's conflict machinery with one shared message shape. The
+# three zero lanes pin the refusal per preset (uniform colon labels —
+# the rig's --compat=alm mirror row makes that lane label compat:alm),
+# and the flag-first lane pins the order-independence law (the conflict
+# fires whichever order the flags meet in). The default lane agrees
+# with the Luas outright (the program is written-keys only).
+alm: accept
+exe: agree
+pair: agree
+lua54: out /^7%s+8/
+luajit: out /^7%s+8/
+alm@compat:lua5.4+nil=zero: refuse /conflicts with the explicit %-%-nil=zero/
+alm@compat:luajit+nil=zero: refuse /conflicts with the explicit %-%-nil=zero/
+alm@compat:alm+nil=zero: refuse /conflicts with the explicit %-%-nil=zero/
+alm@nil=zero+compat:lua5.4: refuse /conflicts with the explicit %-%-nil=zero/
+lanes: --compat=lua5.4 --nil=zero, --compat=luajit --nil=zero, --compat=alm --nil=zero, --nil=zero --compat=lua5.4

@@ -1,18 +1,18 @@
-# Card 13d, ruled (B): a proven-nil read flows exactly as Any does
-# today — reassignment into a scalar-typed local refuses at
-# unify(Integer, Any) on the toggle lane (no nil carve-out; the
-# scalar-to-Any phi widening a boxing join would need is split-presence
-# work). The fresh-decl form is the zero-tax read and prints nil in the
-# main absent case. The default lane stores the Integer 0 and renders 0
-# where the Luas render nil.
-# Card 14: the combined --nil=minimal --dynamic=minimal lane refuses
-# the same way — the reassignment walk-types Integer (no adopt-flip, no
-# witness), so the checker's unify(Integer, Any) is the report on both
-# toggle lanes.
-alm: accept
-exe: out /0/
-split: zero-render-absent
+# Card 13d, ruled (B): a proven-nil read flows exactly as Any does —
+# reassignment into a scalar-typed local refuses at unify(Integer, Any)
+# (no nil carve-out; the scalar-to-Any phi widening a boxing join would
+# need is split-presence work). Since the flip the default surface IS
+# the nil surface: the refusal is the default lane's own graded pin
+# (the same report the combined --dynamic=minimal lane tallies — no
+# stable: refuse here, the zero control lane accepts). The zero surface
+# keeps the accept-and-store on the explicit --nil=zero control lane
+# under the re-homed zero-render-absent law, anchored by its own pin.
+# The fresh-decl form prints nil on the default.
+alm: refuse /type conflict — Integer vs Any/
 pair: agree
 lua54: out /nil/
 luajit: out /nil/
-lanes: --nil=minimal, --nil=minimal --dynamic=minimal
+alm@nil=zero: accept
+exe@nil=zero: out /^0%s*$/
+split@nil=zero: zero-render-absent
+lanes: --nil=zero, --dynamic=minimal

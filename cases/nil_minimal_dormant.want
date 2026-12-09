@@ -1,15 +1,11 @@
-# Card 13a: the --nil=minimal flag skeleton, dormant. The lanes: directive
-# runs the default lane and a --nil=minimal lane; the flag parses (an
-# unknown flag refuses the lane red) and changes nothing — written reads
-# render identically on both lanes, so alm agrees with the Luas on each.
-# Nothing mints nil yet: the Absent fact (13c) and the consume (13d) land
-# later; this case is the plumbing receipt and 13d's seed. From here the
-# zero-render-absent law closes on --nil=minimal — a lane carrying the
-# flag takes no pardon, so 13d's absent-read lanes must agree with the
-# Luas (nil, like Lua prints) instead of splitting.
+# Card 13a: the --nil flag skeleton, dormant. Since the flip the
+# default surface carries --nil=minimal; this lane swap keeps the other
+# polarity graded: --nil=zero parses and stays silent on written reads
+# (the program's writes render identically on both surfaces, so alm
+# agrees with the Luas on each).
 alm: accept
 exe: agree
 pair: agree
 lua54: out /31/
 luajit: out /31/
-lanes: --nil=minimal
+lanes: --nil=zero

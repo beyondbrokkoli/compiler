@@ -1,13 +1,14 @@
-# Card 13d: the type ripple of an absent read under --nil=minimal —
-# '+' refuses on the toggle lane (the dialect has no Any arithmetic)
-# while the default lane runs the scalar Int arithmetic and prints 1.
-# The Luas die at runtime on the same program, so their failure is the
-# declared arbiter (oracle: lua-fails). The '<' line shares the law.
-# The toggle lane's refusal is visible in the tally (refuse 1) — the
-# rig grades alm/exe on the default lane, which accepts.
-alm: accept
-exe: out /1/
+# Card 13d: the type ripple of an absent read — '+' refuses (the
+# dialect has no Any arithmetic). Since the flip the default surface IS
+# the nil surface: the refusal is the default lane's own graded pin.
+# The zero surface runs the scalar Int arithmetic on the explicit
+# --nil=zero control lane (its own anchored pin; no split — the Luas
+# die at runtime on the same program, so their failure is the declared
+# arbiter (oracle: lua-fails). The '<' line shares the law.
+alm: refuse /requires numeric operands/
 oracle: lua-fails
 lua54: fails /attempt to perform arithmetic on a nil value %(field 'integer index'%)/
 luajit: fails /attempt to perform arithmetic on a nil value/
-lanes: --nil=minimal
+alm@nil=zero: accept
+exe@nil=zero: out /^1%s+true%s*$/
+lanes: --nil=zero

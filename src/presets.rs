@@ -36,7 +36,7 @@ impl Preset {
                 Flag::LenMode(LenMode::Reserve),
                 Flag::FloorDiv(false),
                 Flag::DivMode(DivMode::Const),
-                Flag::NilMode(NilMode::Zero),
+                Flag::NilMode(NilMode::Minimal),
                 Flag::DynamicMode(DynamicMode::Any),
             ],
             Preset::Lua54 => &[
@@ -45,7 +45,7 @@ impl Preset {
                 Flag::LenMode(LenMode::Run),
                 Flag::FloorDiv(false),
                 Flag::DivMode(DivMode::Runtime),
-                Flag::NilMode(NilMode::Zero),
+                Flag::NilMode(NilMode::Minimal),
                 Flag::DynamicMode(DynamicMode::Any),
             ],
             Preset::Luajit => &[
@@ -54,7 +54,7 @@ impl Preset {
                 Flag::LenMode(LenMode::Run),
                 Flag::FloorDiv(true),
                 Flag::DivMode(DivMode::Runtime),
-                Flag::NilMode(NilMode::Zero),
+                Flag::NilMode(NilMode::Minimal),
                 Flag::DynamicMode(DynamicMode::Any),
             ],
         }

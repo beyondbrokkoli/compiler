@@ -1,16 +1,15 @@
 # D1 exit criterion 6: the per-lane pin — the case comment in the .lua
-# carries the full law. The default lane refuses the compile (its alm:
-# pin); the toggle lane is pinned by its OWN pins: the compile accepts
-# (alm@nil=minimal) and the run dies the Lua-worded nil fatal
-# (exe@nil=minimal). The Luas fail the source outright, so the pair
-# cannot arbitrate and oracle: lua-fails is declared; their failure
-# wordings are pinned plain. Before this rig amendment the shape was a
-# hand receipt: no per-lane pin existed and the worded death graded
-# crash.
-alm: refuse /requires a Table/
-alm@nil=minimal: accept
-exe@nil=minimal: fatal /attempt to get length of a nil value/
+# carries the full law. Since the flip the default surface IS the nil
+# surface: the len of a proven-absent read compiles and dies the
+# Lua-worded nil fatal at runtime (the promoted toggle pins). The zero
+# surface keeps the compile-time refusal on the explicit --nil=zero
+# control lane. The Luas fail the source outright, so the pair cannot
+# arbitrate and oracle: lua-fails is declared; their failure wordings
+# are pinned plain.
+alm: accept
+exe: fatal /attempt to get length of a nil value/
 oracle: lua-fails
 lua54: fails /attempt to get length of a nil value/
 luajit: fails /attempt to get length of a nil value/
-lanes: --nil=minimal
+alm@nil=zero: refuse /requires a Table/
+lanes: --nil=zero

@@ -472,8 +472,21 @@ impl<'a> IrLowerer<'a> {
                 // arbiter. The set is disjoint from the probe/trap/store
                 // sets by construction (one node, one parent consumer).
                 if self.shape.box_exit_reads.contains(&expr.id()) {
-                    return self.lower_guarded_read(expr, GuardedConsumer::BoxAny, reg);
+                    let face = self.elem_face_of(obj)?;
+                    if pinned_scalar(&face) || matches!(face, Ty::Any) {
+                        return self.lower_guarded_read(expr, GuardedConsumer::BoxAny, reg);
+                    }
                 }
+                // a box-exit read whose converged face the diamond cannot
+                // carry — a row (Ptr), a byte, an unresolved face —
+                // downgrades to the plain path here: the honest miss
+                // (Card 19's router law — the diamond packs the typed
+                // load into a dynamic cell, and a dynamic cell holds
+                // scalars; the record-time face is per-pass, so the
+                // converged face at this site is the router, never the
+                // walk's record). A pinned scalar packs; an Any cell is
+                // ALREADY the packed form (pack_any is the identity on
+                // it), so the Any face keeps its route.
                 let t_any = self.lower_expr(obj, None)?.reg;
                 let key = self.lower_index_key(key)?;
                 let target_ty = self.elem_face_of(obj)?;

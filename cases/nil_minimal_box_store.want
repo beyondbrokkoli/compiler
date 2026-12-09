@@ -1,21 +1,19 @@
 # Tier 3b: the box-on-exit face (the Table<Any> store) — the case
 # comment in the .lua carries the full law, including the routing half
 # of Card 19's destination gate (the Any destination routes to
-# box-on-exit, never a fatal trap). The default lane keeps the
-# zero-render law (the silent 0 the store LANDS — the catalogued
-# zero-render-absent split); the toggle lanes are pinned by their own
-# pins: the compile accepts (alm@nil=minimal) and the run agrees with
-# the Luas outright (exe@nil=minimal — a flag lane takes no pardon). The
-# Luas arbitrate (nil, then the present copy control's 10), so no
-# oracle is needed and no new catalog id — the default lane's split
-# rides the existing id. The base-1 lane rides the shift to the same
-# answers on the same slots (base parity, the eq probe's law).
+# box-on-exit, never a fatal trap). Since the flip the default surface
+# IS the nil surface: it agrees with the Luas outright (nil, then the
+# present copy control's 10 — exe: agree). The retired zero-render
+# store (the silent 0 the store LANDS) rides the explicit --nil=zero
+# control lane under the re-homed zero-render-absent law, anchored by
+# its own start-anchored full-shape pin. The base-1 lane rides the
+# shift (base parity, the eq probe's law).
 alm: accept
-exe: out /0/
-split: zero-render-absent
+exe: agree
 pair: agree
 lua54: out /nil/
 luajit: out /nil/
-alm@nil=minimal: accept
-exe@nil=minimal: agree
-lanes: --nil=minimal, --nil=minimal --index-base=1
+alm@nil=zero: accept
+exe@nil=zero: out /^0%s+10/
+split@nil=zero: zero-render-absent
+lanes: --nil=zero, --index-base=1

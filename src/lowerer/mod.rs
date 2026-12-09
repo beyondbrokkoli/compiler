@@ -12,7 +12,7 @@ use crate::ir::{
 };
 use crate::shape::{
     ArmFreeEntry, BuiltinVerb, DoExitFree, FfiMint, FfiVerb, InstanceId, Keep, KeyLane,
-    LayoutVerdict, ReservePlan, ShapeFacts, TagSrc, Ty,
+    LayoutVerdict, ReservePlan, ShapeFacts, TagSrc, Ty, pinned_scalar,
 };
 use crate::surface::Surface;
 use bridges::{

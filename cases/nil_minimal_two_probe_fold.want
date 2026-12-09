@@ -1,21 +1,18 @@
 # Tier 3b: the two-probe eq's mixed shape — the case comment in the
 # .lua carries the full law (the fold's read-sibling gate, the tree's
-# reduction, the both-absent control, the dot-sibling refusal). The
-# default lane keeps the zero-render law (the comparison consumes the
-# rendered zeros — the catalogued zero-render-absent split, the same
-# divergence nil_minimal_absent pins); the toggle lane is pinned by its
-# own pins: the compile accepts (alm@nil=minimal) and the run agrees
-# with the Luas outright (exe@nil=minimal — a flag lane takes no
-# pardon). The Luas arbitrate (true/false/false/true), so no oracle is
-# needed; no new catalog id — the default lane's split rides the
-# existing id. The base-1 lane rides the shift to the same answers on
-# the same slots (base parity, the eq probe's law).
+# reduction, the both-absent control, the dot-sibling refusal). Since
+# the flip the default surface IS the nil surface: it agrees with the
+# Luas outright (true/false/false/true — exe: agree). The retired
+# zero-render comparison rides the explicit --nil=zero control lane
+# under the re-homed zero-render-absent law, anchored by its own
+# start-anchored full-shape pin. The base-1 lane rides the shift (base
+# parity, the eq probe's law).
 alm: accept
-exe: out /true/
-split: zero-render-absent
+exe: agree
 pair: agree
 lua54: out /true/
 luajit: out /true/
-alm@nil=minimal: accept
-exe@nil=minimal: agree
-lanes: --nil=minimal, --nil=minimal --index-base=1
+alm@nil=zero: accept
+exe@nil=zero: out /^true%s+false%s+true%s+true/
+split@nil=zero: zero-render-absent
+lanes: --nil=zero, --index-base=1

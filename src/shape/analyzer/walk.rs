@@ -620,8 +620,8 @@ impl Analyzer {
                 // f(t[j]) is a Call (f(nil) is legal Lua), t[0] = -t[j]
                 // rides the unary face's own record (Card 18). Field
                 // stays out everywhere (the str lane). Gate only: the
-                // default surface keeps the zero-render law untouched
-                // (D1).
+                // --nil=zero surface keeps the zero-render law
+                // untouched (D1's flip — the default records).
                 if self.nil_gate() && matches!(*value, Expr::Index { .. }) {
                     self.reads
                         .trap_store_read_candidates
@@ -1079,7 +1079,8 @@ impl Analyzer {
                     // load_any_nil); Present is not a tracked tier, so a
                     // present arg rides the same diamond — the runtime
                     // answer is the arbiter. Gate only: the default
-                    // surface keeps the zero-render law untouched (D1).
+                    // --nil=zero surface keeps the zero-render law
+                    // untouched (D1's flip — the default records).
                     if self.nil_gate() && matches!(*e, Expr::Index { .. }) {
                         self.reads.box_read_candidates.insert(e.id());
                     }

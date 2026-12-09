@@ -55,8 +55,8 @@ pub enum DivMode {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum NilMode {
-    #[default]
     Zero,
+    #[default]
     Minimal,
 }
 
@@ -132,8 +132,8 @@ impl Flag {
                 "minimal" => Ok(Flag::NilMode(NilMode::Minimal)),
                 _ => Err(format!(
                     "alm compiler error: --nil must be 'zero' or 'minimal', got '{raw}' \
-                     (zero renders absent reads as 0 — the standing law; minimal carries \
-                     nil for reads the compiler proves absent)"
+                     (minimal is the standing default — nil for reads the compiler proves \
+                     absent; zero renders absent reads as 0 — the explicit zero-render opt-in)"
                 )),
             }
         } else if let Some(raw) = word.strip_prefix("--dynamic=") {

@@ -281,11 +281,18 @@ local function bit(i, k) return math.floor(i / 2 ^ (k - 1)) % 2 end
 -- The default lane is always combos[1]; the compat presets ride last
 -- (an explicit toggle conflict-errors against a preset, so a preset is
 -- its own lane, never mixed into the 32).
+-- The rig's mirror of what each compat preset implies (the catalog
+-- matches on the RESOLVED surface — a lane's flags plus, for a preset
+-- lane, the flags the preset implies — so this must track presets.rs;
+-- combos()'s matrix preset lanes stay the fixed lua5.4/luajit pair,
+-- never an iteration over this table).
 local PRESET_IMPLIED = {
+  ["--compat=alm"] = { "--index-base=0", "--for-limit=exclusive", "--len=reserve",
+    "--floor-div=allow", "--div=const", "--nil=minimal" },
   ["--compat=lua5.4"] = { "--index-base=1", "--for-limit=inclusive", "--len=run",
-    "--floor-div=allow", "--div=runtime" },
+    "--floor-div=allow", "--div=runtime", "--nil=minimal" },
   ["--compat=luajit"] = { "--index-base=1", "--for-limit=inclusive", "--len=run",
-    "--floor-div=refuse", "--div=runtime" },
+    "--floor-div=refuse", "--div=runtime", "--nil=minimal" },
 }
 
 local function combos(mode)
@@ -679,8 +686,8 @@ local CATALOG = {
     law = "rows index from 0; real Lua indexes tables from 1",
     closes = "--index-base=1" },
   { id = "zero-render-absent",
-    law = "a read proven absent renders 0, never nil",
-    closes = "--nil=minimal" },
+    law = "under --nil=zero, a read proven absent renders 0, never nil",
+    opens = "--nil=zero" },
   { id = "for-limit-exclusive",
     law = "the numeric for-limit excludes the limit; Lua runs it inclusive",
     closes = "--for-limit=inclusive" },
@@ -714,12 +721,12 @@ for _, e in ipairs(CATALOG) do
   end
   -- Card 22: the `opens` family, symmetric with `closes`. A law may
   -- scope itself positively — applies only where the tokens are
-  -- PRESENT — which is how `zero-render-absent` re-homes onto the
+  -- PRESENT — which is how `zero-render-absent` re-homed onto the
   -- `--nil=zero` surface at the flip (Card 23; D1-rulings.md §3
   -- amendment 2: a closes-only law cannot exclude the post-flip
-  -- default lane, whose surface set is empty). No entry rides opens
-  -- yet; the polarity guard below exercises the machinery so it does
-  -- not land untested.
+  -- default lane, whose surface set is empty). `zero-render-absent`
+  -- rides opens since that flip; the polarity guard below exercises
+  -- the machinery so it did not land untested.
   e.open_tokens, e.close_tokens = {}, {}
   for _, spec in ipairs({ { field = "opens", dst = e.open_tokens },
                           { field = "closes", dst = e.close_tokens } }) do
@@ -753,7 +760,7 @@ end
 
 -- load-time polarity guard: the matcher's two token families must
 -- answer exactly as the comment above says. The synthetic probe entry
--- exercises the opens family (no live entry rides it until the flip)
+-- exercises the opens family beside the live zero-render-absent entry
 -- and is removed before any case can name it.
 do
   local e = { id = "@polarity-probe", open_tokens = { "--nil=zero" },

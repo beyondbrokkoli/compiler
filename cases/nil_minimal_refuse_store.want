@@ -1,17 +1,18 @@
 # Card 13d, Trap 2: storing a proven-nil into a homogeneous table
 # refuses cleanly at the checker (unify(Integer, Any)) — the walk's
 # element verdict is frozen, so the store can never reach the
-# lowerer's store_value and panic. The refusal is tally-visible on the
-# toggle lane; the default lane stores the Integer 0 and renders 0
-# where the Luas render nil (the catalogued zero-render-absent split).
-# Card 14: the combined --nil=minimal --dynamic=minimal lane refuses
-# the same way — the store walk-types Integer into an Integer table
-# (no adopt-flip, no witness), so the checker's unify(Integer, Any) is
-# the report on both toggle lanes.
-alm: accept
-exe: out /0/
-split: zero-render-absent
+# lowerer's store_value and panic. Since the flip the default surface
+# IS the nil surface: the refusal is the default lane's own graded pin
+# (the same report the combined --dynamic=minimal lane tallies — no
+# stable: refuse here, the zero control lane accepts). The zero surface
+# keeps the accept-and-store (the silent 0 the store LANDS) on the
+# explicit --nil=zero control lane under the re-homed
+# zero-render-absent law, anchored by its own pin.
+alm: refuse /type conflict — Integer vs Any/
 pair: agree
 lua54: out /nil/
 luajit: out /nil/
-lanes: --nil=minimal, --nil=minimal --dynamic=minimal
+alm@nil=zero: accept
+exe@nil=zero: out /^0%s*$/
+split@nil=zero: zero-render-absent
+lanes: --nil=zero, --dynamic=minimal

@@ -38,19 +38,21 @@ linking arrives with `-o`, the build trigger — the ffi gate reads the
 mode now: ffi.load is --exe-only). A dump prints to stdout and writes
 nothing.
 
---nil sets the absent-read law. --nil=zero (the default) answers a
-read of a never-written key with the element's zero — absence is a
-well-defined zero. --nil=minimal types a read the shape walk proved
-absent (every site it can name proves the key never written and the
-table never escaped) as the nil value: it prints nil like the Luas,
-its scalar comparisons fold onto constants (a side-effecting operand
-still evaluates, in source order), and arithmetic, ordering, and
-widening stores on it refuse at compile time. A read the walk cannot
+--nil sets the absent-read law. --nil=minimal (the default) types a
+read the shape walk proved absent (every site it can name proves the
+key never written and the table never escaped) as the nil value: it
+prints nil like the Luas, its scalar comparisons fold onto constants
+(a side-effecting operand still evaluates, in source order), and
+arithmetic, ordering, and widening stores on it refuse at compile
+time. --nil=zero is the explicit escape hatch: it answers a read of
+a never-written key with the element's zero — absence is a
+well-defined zero.
+A read the walk cannot
 prove absent keeps the zero-render law on every surface, and the
 proof needs a pure base — a name read like t[2]; an inline
 constructor base or a dot read never carries the fact, and an
 ffi.new mint never does (its memory is zero-filled, never absent).
-The compat presets imply --nil=zero; an explicit --nil=minimal beside
+The compat presets imply --nil=minimal; an explicit --nil=zero beside
 one refuses.
 
 --dynamic sets the adopt-flip law. --dynamic=any (the default) lets a
