@@ -348,6 +348,51 @@ pub struct ShapeFacts {
     // agree by accident (nil==nil true, 0==0 true); recorded, not
     // ruled.
     pub probe_reads: BTreeSet<NodeId>,
+    // Tier 3b (nil-presence-design §2, the guarded value — the lead's
+    // finalized sheet, Q12 CLOSED): the bracket reads an eq/ne with a
+    // NEVER-NIL scalar-or-table sibling consumes — the guarded value's
+    // eq-scalar face. The walk records every bracket read whose ==/~=
+    // sibling is not itself a value-carrying read and whose walk type is
+    // a pinned scalar or a table (--nil=minimal only; the Nil sibling is
+    // the probe's record above, byte-identical; Field stays out — the
+    // str lane's key-lane check eats a dot read). The evaluation
+    // subtracts nil_reads (a proven-absent operand folds at the checker
+    // — absent == scalar is false, 13d — so its entry would collide with
+    // the fold ruling, the probe's own mirror). The lowerer lowers the
+    // eq through lower_guarded_read: obj and key once, the sibling
+    // eagerly (source order), the presence call alm_tbl_has, and the
+    // diamond — present compares the plain typed load, absent bakes the
+    // nil comparison's own answer (false for ==, true for ~=). THE
+    // SIBLING GATE IS THE SOUNDNESS LAW: the absent path is a constant
+    // only when the sibling is never nil at runtime — a pinned scalar or
+    // a table value; an Any/Unknown/Pending sibling can BE nil (nil ==
+    // nil is true where the diamond would bake false), so it keeps the
+    // plain path. Two reads compared to each other stay out — that is
+    // the 2-probe tree, Card 21 (the fold's read-sibling residual rides
+    // there too: the fold bakes false for absent-vs-Indeterminate where
+    // the Luas can answer true — measured, recorded, not ruled here).
+    pub guarded_eq_reads: BTreeSet<NodeId>,
+    // Tier 3b (nil-presence-design §2, the box-on-exit row — the
+    // escaping-dynamic consumer): the bracket reads a VALUE consumer
+    // consumes where the value must cross as the dynamic cell — print's
+    // direct bracket args, and the store's direct RHS whose destination
+    // proved Table<Any> at convergence (the same candidates map the
+    // store trap routes: homogeneous -> the trap, Any -> here, anything
+    // else -> the plain get, the honest miss). The zero-fill miss does
+    // not stay local here either: the value LEAVES the typed world (0
+    // printed where the Luas print nil; 0 stored into an Any cell where
+    // the Luas store nil), so the read lowers as the guarded value —
+    // present packs the plain typed load (pack_any, localized to the
+    // exit site; the source table stays 100% unboxed), absent mints
+    // load_any_nil (ALM_ANY_NIL). The evaluation subtracts nil_reads (a
+    // proven-absent read already types Any and mints load_any_nil at
+    // the Index arm). Present is not a tracked tier: a present read
+    // rides the same diamond, the runtime answer is the arbiter (the
+    // probe's t[0] law). The in-span hole answers PRESENT (F2 — the
+    // trap's own residual, verbatim; the universal in-span residual is
+    // ACCEPTED across all unboxed presence consumers — D5's
+    // zero-overhead layout takes precedence over a presence bitmap).
+    pub box_exit_reads: BTreeSet<NodeId>,
     // Card 13d: the eq folds the checker ruled — a BinOp node keyed to
     // the constant its comparison folds onto (true/false), because one
     // operand is a proven-absent read and the other is a pinned scalar

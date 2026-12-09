@@ -316,6 +316,16 @@ struct ReadSideState {
     // sibling under == / ~= (see facts.rs probe_reads) — gated on
     // --nil=minimal, empty on the default surface
     probe_read_candidates: BTreeSet<NodeId>,
+    // Tier 3b: the guarded value's eq-scalar face — the bracket reads
+    // whose == / ~= sibling is a never-nil scalar-or-table (see
+    // facts.rs guarded_eq_reads) — gated on --nil=minimal, empty on the
+    // default surface
+    guarded_eq_read_candidates: BTreeSet<NodeId>,
+    // Tier 3b: the box-on-exit face's print-side bracket reads —
+    // print's direct bracket args (see facts.rs box_exit_reads; the
+    // store side routes from trap_store_read_candidates at evaluation)
+    // — gated on --nil=minimal, empty on the default surface
+    box_read_candidates: BTreeSet<NodeId>,
 }
 
 struct LayoutFactsState {
@@ -639,6 +649,8 @@ pub fn analyze(ctx: &AnalysisContext<'_>, walk_pins: bool, surface: &Surface) ->
             trap_read_candidates: BTreeSet::new(),
             trap_store_read_candidates: BTreeMap::new(),
             probe_read_candidates: BTreeSet::new(),
+            guarded_eq_read_candidates: BTreeSet::new(),
+            box_read_candidates: BTreeSet::new(),
         },
         layout: LayoutFactsState {
             name_dense: BTreeMap::new(),
@@ -723,6 +735,8 @@ pub fn analyze(ctx: &AnalysisContext<'_>, walk_pins: bool, surface: &Surface) ->
     let trap_reads = a.evaluate_trap_reads(&nil_reads);
     let trap_store_reads = a.evaluate_trap_store_reads(&nil_reads);
     let probe_reads = a.evaluate_probe_reads(&nil_reads);
+    let guarded_eq_reads = a.evaluate_guarded_eq_reads(&nil_reads);
+    let box_exit_reads = a.evaluate_box_exit_reads(&nil_reads);
 
     let adopt_lines: BTreeMap<String, usize> = {
         let mut m = BTreeMap::new();
@@ -859,6 +873,8 @@ pub fn analyze(ctx: &AnalysisContext<'_>, walk_pins: bool, surface: &Surface) ->
             trap_reads,
             trap_store_reads,
             probe_reads,
+            guarded_eq_reads,
+            box_exit_reads,
         )
         .into_facts();
     facts.fn_touched = ctx.fn_touched.clone();
@@ -960,12 +976,19 @@ struct Recorded {
     // through the checker (the nil-literal law's one opened position
     // keys on it) and consumed by the lowerer (the presence mint)
     probe_reads: BTreeSet<NodeId>,
+    // Tier 3b: the guarded value's two sets, evaluated beside nil_reads
+    // (the lowerer's consume; the checker is not consulted — the
+    // guarded value is a lowering fact, the read's typing is unchanged,
+    // Q15's invariant)
+    guarded_eq_reads: BTreeSet<NodeId>,
+    box_exit_reads: BTreeSet<NodeId>,
 }
 
 impl Analyzer {
     // the carrier chain's ninth slot: the store-trap set rides beside
     // the trap set (each Tier-3 fact lands one argument, the probe
-    // beside the trap, the store trap beside both)
+    // beside the trap, the store trap beside both); Card 20 lands the
+    // guarded value's two beside the probe
     #[allow(clippy::too_many_arguments)]
     fn into_recorded(
         self,
@@ -977,6 +1000,8 @@ impl Analyzer {
         trap_reads: BTreeSet<NodeId>,
         trap_store_reads: BTreeSet<NodeId>,
         probe_reads: BTreeSet<NodeId>,
+        guarded_eq_reads: BTreeSet<NodeId>,
+        box_exit_reads: BTreeSet<NodeId>,
     ) -> Recorded {
         Recorded {
             ledger: self.ledger,
@@ -997,6 +1022,8 @@ impl Analyzer {
             trap_reads,
             trap_store_reads,
             probe_reads,
+            guarded_eq_reads,
+            box_exit_reads,
         }
     }
 
@@ -1071,6 +1098,8 @@ impl Recorded {
         let trap_reads = self.trap_reads;
         let trap_store_reads = self.trap_store_reads;
         let probe_reads = self.probe_reads;
+        let guarded_eq_reads = self.guarded_eq_reads;
+        let box_exit_reads = self.box_exit_reads;
 
         let substitutions = self.lattice.unknowns.take_subs();
 
@@ -1129,6 +1158,8 @@ impl Recorded {
             trap_reads,
             trap_store_reads,
             probe_reads,
+            guarded_eq_reads,
+            box_exit_reads,
             eq_folds: self.chk.eq_folds,
             cell_children,
             fn_scope_keys: self.fn_scope_keys,

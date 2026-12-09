@@ -1,0 +1,19 @@
+# Tier 3b: the box-on-exit face (print) — the case comment in the .lua
+# carries the full law. The default lane keeps the zero-render law (the
+# silent 0 printed — the catalogued zero-render-absent split); the
+# toggle lanes are pinned by their own pins: the compile accepts
+# (alm@nil=minimal) and the run agrees with the Luas outright
+# (exe@nil=minimal — a flag lane takes no pardon). The Luas arbitrate
+# (nil, then the present control's 10), so no oracle is needed and no
+# new catalog id — the default lane's split rides the existing id. The
+# base-1 lane rides the shift to the same answers on the same slots
+# (base parity, the eq probe's law).
+alm: accept
+exe: out /0/
+split: zero-render-absent
+pair: agree
+lua54: out /nil/
+luajit: out /nil/
+alm@nil=minimal: accept
+exe@nil=minimal: agree
+lanes: --nil=minimal, --nil=minimal --index-base=1

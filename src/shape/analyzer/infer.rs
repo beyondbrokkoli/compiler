@@ -938,6 +938,41 @@ impl Analyzer {
                                 }
                             }
                         }
+                        // Tier 3b: the guarded value's eq-scalar face —
+                        // a bracket read beside a NON-READ scalar-or-table
+                        // under == / ~= is a guarded-eq candidate: the
+                        // comparison consumes the read's VALUE, so the
+                        // zero-fill miss would answer the comparison (0 ==
+                        // 0's true where the Luas answer nil == 0's false).
+                        // The sibling gate is the soundness law: the
+                        // diamond's absent path bakes "nil OP sibling",
+                        // which is a constant only when the sibling is
+                        // never nil at runtime — a pinned scalar or a
+                        // table value; an Any/Unknown/Pending sibling can
+                        // BE nil (nil == nil is true where the diamond
+                        // would bake false), so it keeps the plain path.
+                        // The Nil sibling is the probe's record above
+                        // (byte-identical); an Index or Field sibling is a
+                        // READ whose own zero-fill would poison the
+                        // comparison — the 2-probe tree is Card 21's, not a
+                        // 1-probe diamond's (the fold's read-sibling
+                        // residual rides there too). Field stays out
+                        // everywhere (the str lane). Gate only: the
+                        // default surface keeps the zero-render law
+                        // untouched (D1).
+                        if self.nil_gate() {
+                            for (e, other, other_ty) in [(left, right, &rt), (right, left, &lt)] {
+                                if matches!(**e, Expr::Index { .. })
+                                    && !matches!(
+                                        **other,
+                                        Expr::Nil { .. } | Expr::Index { .. } | Expr::Field { .. }
+                                    )
+                                    && matches!(other_ty, Int | Flt | Bool | Str | Tbl(_))
+                                {
+                                    self.reads.guarded_eq_read_candidates.insert(e.id());
+                                }
+                            }
+                        }
                     }
                     BinOp::Concat => {}
                 }

@@ -1065,6 +1065,24 @@ impl Analyzer {
             Stmt::Print { exprs, .. } => {
                 for e in exprs {
                     self.infer_expr(rec, e)?;
+                    // Tier 3b: box-on-exit — print is a VALUE consumer
+                    // of the read (nil-presence-design §2's
+                    // escaping-dynamic row): the zero-fill miss does not
+                    // stay local, the value LEAVES the typed world (0
+                    // printed where the Luas print nil), so the read
+                    // lowers as the guarded value — present packs the
+                    // typed load, absent mints the nil value. Only the
+                    // DIRECT arg records: print(f(t[j])) is a Call
+                    // (f(nil) is legal Lua). Field stays out (the str
+                    // lane). The evaluation subtracts nil_reads (a
+                    // proven-absent arg already types Any and mints
+                    // load_any_nil); Present is not a tracked tier, so a
+                    // present arg rides the same diamond — the runtime
+                    // answer is the arbiter. Gate only: the default
+                    // surface keeps the zero-render law untouched (D1).
+                    if self.nil_gate() && matches!(*e, Expr::Index { .. }) {
+                        self.reads.box_read_candidates.insert(e.id());
+                    }
                     self.check_uses(rec, e)?;
                 }
             }

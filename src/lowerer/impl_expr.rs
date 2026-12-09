@@ -459,6 +459,21 @@ impl<'a> IrLowerer<'a> {
                         ty: Ty::Any,
                     });
                 }
+                // Tier 3b: box-on-exit (Card 20). The walk recorded this
+                // read as a VALUE consumer's read (print's direct arg, or
+                // a Table<Any> store's direct RHS — nil_reads subtracted,
+                // so a proven-absent read never arrives: it minted the
+                // nil value above). The diamond lowers obj and key once,
+                // probes presence, and joins the consumer's own output:
+                // present packs the plain typed load, absent mints the
+                // nil value — the zero-fill miss never leaves the typed
+                // world. Present is not a tracked tier: a present read
+                // rides the same diamond, the runtime answer is the
+                // arbiter. The set is disjoint from the probe/trap/store
+                // sets by construction (one node, one parent consumer).
+                if self.shape.box_exit_reads.contains(&expr.id()) {
+                    return self.lower_guarded_read(expr, GuardedConsumer::BoxAny, reg);
+                }
                 let t_any = self.lower_expr(obj, None)?.reg;
                 let key = self.lower_index_key(key)?;
                 let target_ty = self.elem_face_of(obj)?;
@@ -627,6 +642,40 @@ impl<'a> IrLowerer<'a> {
                     reg: AnyReg::Bool(Reg::new(reg)),
                     ty: Ty::Bool,
                 })
+            }
+            Expr::BinaryOp {
+                op: op @ (BinOp::Equal | BinOp::NotEqual),
+                left,
+                right,
+                ..
+            } if self.shape.guarded_eq_reads.contains(&left.id())
+                || self.shape.guarded_eq_reads.contains(&right.id()) =>
+            {
+                // Tier 3b: the guarded value's eq-scalar face (Card 20).
+                // The walk recorded exactly one operand — a bracket read
+                // beside a never-nil scalar-or-table sibling (nil_reads
+                // subtracted, so a proven-absent operand never arrives:
+                // its comparison folded). The diamond lowers obj, key and
+                // the sibling ONCE each before the branch (source order:
+                // obj, key, sibling, probe — a side-effecting sibling
+                // keeps its effects), probes presence, and joins Bool:
+                // present compares the plain typed load, absent bakes the
+                // nil comparison's own answer (false for ==, true for
+                // ~=). ZERO boxing — the comparison never touches a
+                // dynamic cell.
+                let (read, sibling) = if self.shape.guarded_eq_reads.contains(&left.id()) {
+                    (left, right)
+                } else {
+                    (right, left)
+                };
+                self.lower_guarded_read(
+                    read,
+                    GuardedConsumer::EqScalar {
+                        sibling,
+                        negate: matches!(op, BinOp::NotEqual),
+                    },
+                    reg,
+                )
             }
             Expr::BinaryOp {
                 op, left, right, ..

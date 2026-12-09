@@ -1,0 +1,20 @@
+# Tier 3b: the guarded value's eq-scalar face — the case comment in
+# the .lua carries the full law. The default lane keeps the zero-render
+# law (the comparison consumes the rendered zero — the catalogued
+# zero-render-absent split, the same divergence nil_minimal_absent
+# pins); the toggle lanes are pinned by their own pins: the compile
+# accepts (alm@nil=minimal) and the run agrees with the Luas outright
+# (exe@nil=minimal — a flag lane takes no pardon). The Luas arbitrate
+# (false/true/false/false), so no oracle is needed; no new catalog id —
+# the default lane's split rides the existing id. The base-1 lane rides
+# the shift to the same answers on the same slots (base parity, the eq
+# probe's law).
+alm: accept
+exe: out /true/
+split: zero-render-absent
+pair: agree
+lua54: out /false/
+luajit: out /false/
+alm@nil=minimal: accept
+exe@nil=minimal: agree
+lanes: --nil=minimal, --nil=minimal --index-base=1

@@ -264,6 +264,75 @@ impl Analyzer {
             .collect()
     }
 
+    /// Tier 3b: the guarded value's eq-scalar set — the bracket reads
+    /// whose == / ~= sibling is a NEVER-NIL scalar-or-table and that are
+    /// NOT proven absent. The nil_reads subtraction is the probe's own
+    /// mirror: a proven-absent operand folds at the checker (absent ==
+    /// scalar is false, 13d), so its entry would collide with the fold
+    /// ruling. What survives is Indeterminate or Present — Present is
+    /// not a tracked tier, so neither is a static proof: the runtime
+    /// arbitrates through the diamond (the presence call answers, the
+    /// present path loads and compares). No per-site pairs here either:
+    /// the same runtime-arbitration argument as the trap's and probe's
+    /// (a killed proof is exactly a read the runtime must arbitrate,
+    /// and Trap B's (InstanceId, NodeId) rekey concern does not arise).
+    /// The dead-weight residual is the refusal class: a candidate whose
+    /// comparison the checker refuses (a cross-scalar sibling) never
+    /// reaches the lowerer — the set stays a lowering fact, never a
+    /// static proof (Q15).
+    pub(super) fn evaluate_guarded_eq_reads(
+        &self,
+        nil_reads: &BTreeSet<NodeId>,
+    ) -> BTreeSet<NodeId> {
+        self.reads
+            .guarded_eq_read_candidates
+            .iter()
+            .filter(|n| !nil_reads.contains(n))
+            .copied()
+            .collect()
+    }
+
+    /// Tier 3b: the box-on-exit set — the value consumers' bracket
+    /// reads. Two record faces feed one set, because they lower as ONE
+    /// thing (the guarded value whose join phi is the dynamic cell):
+    /// print's direct bracket args (their own accumulator), and the
+    /// store's direct RHS reads whose destination proved Table<Any> at
+    /// convergence — the same candidates map the store trap routes
+    /// (Q10's amendment made the routing split at evaluation, against
+    /// the CONVERGED lattice: homogeneous destinations keep the store
+    /// trap, Any destinations hold ALM_ANY_NIL and route HERE — a nil
+    /// RHS is expressible alm there — and anything else downgrades to
+    /// the plain get, the honest miss). The nil_reads subtraction: a
+    /// proven-absent read already types Any and mints load_any_nil at
+    /// the Index arm — its entry would double-mint. Present is not a
+    /// tracked tier: a present read rides the same diamond, the runtime
+    /// answer is the arbiter. No per-site pairs beyond the destination
+    /// gate: the same runtime-arbitration argument as the trap's.
+    pub(super) fn evaluate_box_exit_reads(&self, nil_reads: &BTreeSet<NodeId>) -> BTreeSet<NodeId> {
+        let mut out: BTreeSet<NodeId> = self
+            .reads
+            .box_read_candidates
+            .iter()
+            .filter(|n| !nil_reads.contains(n))
+            .copied()
+            .collect();
+        for (node, sites) in &self.reads.trap_store_read_candidates {
+            if nil_reads.contains(node) {
+                continue;
+            }
+            let all_any = !sites.is_empty()
+                && sites.iter().all(|s| {
+                    self.nil_real_site(*s).is_some_and(|site| {
+                        matches!(self.lattice.site_elem.get(site), Some(Ty::Any))
+                    })
+                });
+            if all_any {
+                out.insert(*node);
+            }
+        }
+        out
+    }
+
     /// Tier 3b-iv: the store-trap set — the store's direct RHS bracket
     /// reads that are NOT proven absent AND whose destination still
     /// proves a homogeneous elem face at convergence. The nil_reads

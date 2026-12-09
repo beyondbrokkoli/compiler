@@ -1,4 +1,7 @@
 mod bridges;
+mod impl_guarded;
+
+use impl_guarded::GuardedConsumer;
 
 use crate::abi::LenPolicy;
 use crate::ast::{BinOp, CtorKey, Expr, NodeId, Stmt, UnOp};

@@ -378,6 +378,23 @@ pub fn render_shape(facts: &ShapeFacts, ast: &[Stmt]) -> String {
         }
     }
 
+    if !facts.guarded_eq_reads.is_empty() {
+        emitf("guarded-eq-reads:".into());
+        for node in &facts.guarded_eq_reads {
+            emitf(format!("  guard-eq @line {} (scalar eq)", line_of(*node)));
+        }
+    }
+
+    if !facts.box_exit_reads.is_empty() {
+        emitf("box-exit-reads:".into());
+        for node in &facts.box_exit_reads {
+            emitf(format!(
+                "  box-exit @line {} (value consumer)",
+                line_of(*node)
+            ));
+        }
+    }
+
     if !facts.stored_ctor_parents.is_empty() {
         let list = facts
             .stored_ctor_parents
