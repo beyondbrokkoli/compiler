@@ -107,6 +107,18 @@ pub enum Instr {
     // trap_reads (numeric-pair consumers of an Indeterminate read,
     // --nil=minimal).
     TableGetTrap(CellGet),
+    // Tier 3b-i: the presence probe — the split-presence row's i1
+    // check. Answers PRESENCE, never a value (the zero-fill set's
+    // complement — Card 16's predicate read as its other face), so no
+    // CellRepr generic: presence is repr-independent, every elem face
+    // and both key lanes ride. Minted only in bridges.rs (the
+    // sole-mint law) for eq operands the walk recorded as probe_reads
+    // (the nil literal's sibling, --nil=minimal).
+    TableHas {
+        target: Reg<Int>,
+        table: Reg<Ptr>,
+        key: TableKey,
+    },
     TableReserve {
         table: Reg<Ptr>,
         bound: Reg<Int>,

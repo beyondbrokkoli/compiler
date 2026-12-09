@@ -242,4 +242,25 @@ impl Analyzer {
             .copied()
             .collect()
     }
+
+    /// Tier 3b-i: the probe set — the nil literal's bracket-read
+    /// siblings that are NOT proven absent. A proven-absent operand
+    /// folds at the checker (13d extended: absent == nil is true), so
+    /// subtracting nil_reads keeps the two rulings from colliding.
+    /// What survives is Indeterminate or Present — Present is not a
+    /// tracked tier, so neither is a static proof: the runtime
+    /// arbitrates. The lowerer mints alm_tbl_has, whose answer is Card
+    /// 16's zero-fill predicate read as its complement — one law, two
+    /// faces, no second predicate. No per-site pairs here either: the
+    /// same runtime-arbitration argument as the trap's (a killed proof
+    /// is exactly a read the runtime must arbitrate, and Trap B's
+    /// (InstanceId, NodeId) rekey concern does not arise).
+    pub(super) fn evaluate_probe_reads(&self, nil_reads: &BTreeSet<NodeId>) -> BTreeSet<NodeId> {
+        self.reads
+            .probe_read_candidates
+            .iter()
+            .filter(|n| !nil_reads.contains(n))
+            .copied()
+            .collect()
+    }
 }

@@ -39,7 +39,30 @@ impl<'a> IrLowerer<'a> {
                 })
             }
             Expr::Nil { .. } => {
-                unreachable!("nil outside a table release")
+                // Tier 3b-i: the nil literal reaches the lowerer in
+                // exactly two shapes, both under --nil=minimal's
+                // eq-probe opening — the checker's release-only law
+                // keeps every other position refused, and the `t = nil`
+                // release never lowers through here (the assignment
+                // path intercepts it). Both shapes are eq operands:
+                //   - the folded comparison's operand — t[3] == nil
+                //     with t[3] proven absent folds at the checker, and
+                //     the eq_folds consume discards both operand mints,
+                //     this one included (still total: the reg exists);
+                //   - the probe comparison's sibling — t[j] == nil with
+                //     t[j] Indeterminate or Present. The probe operand
+                //     minted the presence call (alm_tbl_has, an i64
+                //     bool) and THIS operand mints the zero it is
+                //     compared against: has == 0 IS `== nil`, and the
+                //     NotEqual arm's eq-then-not IS `~= nil`. The mint
+                //     is the comparator, never a nil VALUE — the
+                //     dialect still has none (A1: nil is not a value;
+                //     the release law stands).
+                self.emit(bridges::load_int(Reg::new(reg), 0));
+                Ok(TypedReg {
+                    reg: AnyReg::Int(Reg::new(reg)),
+                    ty: Ty::Int,
+                })
             }
             Expr::SysAllocCount { .. } => {
                 self.emit(bridges::sys_alloc_count(Reg::new(reg)));
@@ -440,6 +463,25 @@ impl<'a> IrLowerer<'a> {
                 let key = self.lower_index_key(key)?;
                 let target_ty = self.elem_face_of(obj)?;
                 let t_reg = ptr_of(t_any)?;
+                // Tier 3b-i: the presence probe. The walk recorded this
+                // read as a nil-comparison operand (probe_reads —
+                // nil_reads subtracted, so a proven-absent operand never
+                // arrives: its comparison folded). The probe mints the
+                // presence call INSTEAD of the load — the comparison
+                // never consumes the cell's value, only its presence (A1
+                // F2: no value test for nil, ever) — so it rides every
+                // elem face and both key lanes, repr-independent. The
+                // probe check comes FIRST: the trap set is disjoint by
+                // construction (one node cannot sit under both an
+                // arithmetic pair and an eq-nil), but the probe is the
+                // only branch whose reg is not the value.
+                if self.shape.probe_reads.contains(&expr.id()) {
+                    self.emit(bridges::table_has(Reg::new(reg), t_reg, key));
+                    return Ok(TypedReg {
+                        reg: AnyReg::Int(Reg::new(reg)),
+                        ty: target_ty,
+                    });
+                }
                 // Tier 3a: the guarded load. The walk recorded this
                 // read as a numeric-pair consumer's Indeterminate read
                 // (trap_reads — nil_reads subtracted, so a proven-absent

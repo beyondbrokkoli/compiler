@@ -267,6 +267,13 @@ pub fn table_get_trap<E: CellRepr>(target: Reg<E>, table: Reg<Ptr>, key: TableKe
     Instruction(Instr::TableGetTrap(E::get(target, table, key)))
 }
 
+// Tier 3b-i: the presence probe — an i64 bool (1 present, 0 absent);
+// no CellRepr generic, presence is repr-independent. The nil-probe
+// comparison consumes it against zero.
+pub fn table_has(target: Reg<Int>, table: Reg<Ptr>, key: TableKey) -> Instruction {
+    Instruction(Instr::TableHas { target, table, key })
+}
+
 pub fn table_set(
     table: Reg<Ptr>,
     key: TableKey,

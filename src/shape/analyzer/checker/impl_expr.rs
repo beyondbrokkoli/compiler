@@ -149,6 +149,41 @@ impl Checker {
             Expr::BinaryOp {
                 op, left, right, ..
             } => {
+                // Tier 3b-i: the nil-probe comparison — the release-only
+                // nil-literal law's ONE opened position. A nil operand
+                // beside == / ~= is accepted only when the sibling read
+                // carries a presence fact: nil_reads (the fold — the
+                // read IS the nil value on every path, 13d extended) or
+                // probe_reads (the probe — Indeterminate or Present, the
+                // runtime arbitrates presence through alm_tbl_has). Both
+                // sets are empty on the default surface, so every other
+                // position — and the whole comparison on the default
+                // lane — keeps the law's own refusal below: the surface
+                // stays byte-identical (D1) and the law stays
+                // release-only, never a blanket Nil ban. `nil == nil`
+                // falls through too (no read sibling, no fact).
+                if matches!(op, BinOp::Equal | BinOp::NotEqual)
+                    && matches!(**left, Expr::Nil { .. }) != matches!(**right, Expr::Nil { .. })
+                {
+                    let read = if matches!(**left, Expr::Nil { .. }) {
+                        right
+                    } else {
+                        left
+                    };
+                    let fold = self.ctx.nil_reads.contains(&read.id());
+                    let probe = self.ctx.probe_reads.contains(&read.id());
+                    if fold || probe {
+                        // The read's typing is unchanged — it stays the
+                        // elem face (or Any for the fold); the probe is
+                        // a lowering fact, not a type. The comparison
+                        // types Bool either way.
+                        let _ = self.check_expr(lat, read)?;
+                        if fold {
+                            self.eq_folds.insert(expr.id(), matches!(op, BinOp::Equal));
+                        }
+                        return Ok(Ty::Bool);
+                    }
+                }
                 let l = self.check_expr(lat, left)?;
                 let r = self.check_expr(lat, right)?;
                 match op {

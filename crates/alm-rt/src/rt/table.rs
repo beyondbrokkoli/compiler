@@ -133,6 +133,45 @@ pub unsafe extern "C" fn alm_tbl_len(t: *const AlmTable) -> i64 {
     unsafe { (*t).border }
 }
 
+// Tier 3b-i (nil-presence-design §2, the nil-probe row —
+// split-presence): the presence probe. The eq probe's PRESENCE answer,
+// read from the runtime, never from the cell (A1 F2: a never-written
+// cell and a written zero are bit-identical — no value test for nil,
+// ever). The predicate is Card 16's zero-fill set read as its
+// complement — one law, two faces: has(t, k) is 1 exactly where the
+// plain get would NOT have zero-filled (the overflow hit, or the
+// in-span dense slot; for a str key the string-key map's hit, a map
+// miss IS absence). Standalone like alm_tbl_len, NOT via
+// define_table_abi!: the esize_dispatch/esize_register_lane machinery
+// is for cell faces; presence reads mode/maps/len only. The null-table
+// answer is has=false (0): the read zero-fills there
+// (null_table_reads_zero), so the probe answers absent — the honest
+// complement, documented, not a fatal. What stays outside the probe's
+// exactness — documented, not accidental, the trap's own residual: the
+// in-span never-written cell answers PRESENT (the amortized growth
+// tail, the reserve hole — F2 makes it invisible to any runtime
+// predicate; the border is the contiguous-prefix law, not a presence
+// bound, so a border probe would falsely answer absent for a written
+// t[5] after t[0] = 1). Sparse-mode tables are exact (a map miss IS
+// absence).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn alm_tbl_has(t: *const AlmTable, key: i64) -> i64 {
+    if t.is_null() {
+        return 0;
+    }
+    let tbl = unsafe { &*t };
+    if is_str_key(key) {
+        return tbl.string_keys().is_some_and(|m| m.contains_key(&key)) as i64;
+    }
+    if tbl.mode == TableMode::Sparse {
+        return tbl.sparse_entries().is_some_and(|m| m.contains_key(&key)) as i64;
+    }
+    if tbl.dense_overflow().is_some_and(|m| m.contains_key(&key)) {
+        return 1;
+    }
+    (key >= 0 && key < tbl.len) as i64
+}
+
 pub const SPARSE_THRESHOLD: i64 = 100_000;
 
 mod cell_sealed {

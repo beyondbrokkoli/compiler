@@ -60,6 +60,7 @@ runtime_symbols! {
     AnyEq => "alm_any_eq" => "declare i32 @alm_any_eq(i64, i64)",
     AnyLen => "alm_any_len" => "declare i64 @alm_any_len(i64)",
     TblLen => "alm_tbl_len" => "declare i64 @alm_tbl_len(ptr)",
+    TblHas => "alm_tbl_has" => "declare i64 @alm_tbl_has(ptr, i64)",
     TblBorderSet => "alm_tbl_border_set" => "declare void @alm_tbl_border_set(ptr, i64)",
     AnyFromInt => "alm_any_from_int" => "declare i64 @alm_any_from_int(i64)",
     AnyFromFloat => "alm_any_from_float" => "declare i64 @alm_any_from_float(double)",

@@ -105,6 +105,14 @@ pub(super) struct CheckCtx {
     // fixpoint's end and threaded here so every type decision sees the
     // absent read on the first try (the phase-order law)
     pub nil_reads: BTreeSet<NodeId>,
+    // Tier 3b-i: the probe set beside nil_reads — the eq probe's
+    // bracket reads. The nil-literal law's one opened position keys on
+    // the union: a nil operand beside a read in nil_reads folds (13d
+    // extended), one beside a read in probe_reads lowers the presence
+    // call. Both sets are empty on the default surface (the recorders
+    // are flag-gated), so the law's refusal holds there by
+    // construction — D1 without a second gate flag.
+    pub probe_reads: BTreeSet<NodeId>,
     pub fn_def_sites: BTreeMap<NodeId, BTreeMap<String, Option<NodeId>>>,
     pub fn_captures: BTreeMap<NodeId, BTreeSet<String>>,
     pub fn_capture_depths: BTreeMap<NodeId, BTreeMap<String, usize>>,

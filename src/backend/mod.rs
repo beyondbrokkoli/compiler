@@ -180,6 +180,21 @@ pub fn generate_llvm_ir(program: &IrProgram) -> Result<String, Vec<Diagnostic>> 
                         target.id, table.id
                     ));
                 }
+                // Tier 3b-i: the presence probe — the call result IS the
+                // i64 bool (1 present, 0 absent), so the register takes
+                // it directly, TableLen's shape: no alloca, no dst slot,
+                // and no seam number (the seam plan numbers the table
+                // accesses that carry one; a call-returning probe is
+                // not one).
+                Instr::TableHas { target, table, key } => {
+                    decls.need(SymId::TblHas);
+                    code.push_str(&format!(
+                        "  %v{} = call i64 @alm_tbl_has(ptr %v{}, i64 %v{})\n",
+                        target.id,
+                        table.id,
+                        key.id()
+                    ));
+                }
                 Instr::AnyPack { target, source } => match source {
                     PackRegs::Int(s) => {
                         decls.need(SymId::AnyFromInt);

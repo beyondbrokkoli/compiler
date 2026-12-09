@@ -304,6 +304,10 @@ struct ReadSideState {
     // facts.rs trap_reads) — gated on --nil=minimal, empty on the
     // default surface
     trap_read_candidates: BTreeSet<NodeId>,
+    // Tier 3b-i: the eq probe's bracket reads — the nil literal's
+    // sibling under == / ~= (see facts.rs probe_reads) — gated on
+    // --nil=minimal, empty on the default surface
+    probe_read_candidates: BTreeSet<NodeId>,
 }
 
 struct LayoutFactsState {
@@ -625,6 +629,7 @@ pub fn analyze(ctx: &AnalysisContext<'_>, walk_pins: bool, surface: &Surface) ->
             nil_read_candidates: BTreeMap::new(),
             nil_read_poisoned: BTreeSet::new(),
             trap_read_candidates: BTreeSet::new(),
+            probe_read_candidates: BTreeSet::new(),
         },
         layout: LayoutFactsState {
             name_dense: BTreeMap::new(),
@@ -707,6 +712,7 @@ pub fn analyze(ctx: &AnalysisContext<'_>, walk_pins: bool, surface: &Surface) ->
     // converged events into idempotent unions.
     let nil_reads = a.evaluate_nil_reads();
     let trap_reads = a.evaluate_trap_reads(&nil_reads);
+    let probe_reads = a.evaluate_probe_reads(&nil_reads);
 
     let adopt_lines: BTreeMap<String, usize> = {
         let mut m = BTreeMap::new();
@@ -765,6 +771,7 @@ pub fn analyze(ctx: &AnalysisContext<'_>, walk_pins: bool, surface: &Surface) ->
         sites: a.lattice.sites.clone(),
         elems: static_elems.clone(),
         nil_reads: nil_reads.clone(),
+        probe_reads: probe_reads.clone(),
         fn_def_sites: a.fn_def_sites.clone(),
         fn_captures: a.fn_captures.clone(),
         fn_capture_depths: a.fn_capture_depths.clone(),
@@ -840,6 +847,7 @@ pub fn analyze(ctx: &AnalysisContext<'_>, walk_pins: bool, surface: &Surface) ->
             chk_facts,
             nil_reads,
             trap_reads,
+            probe_reads,
         )
         .into_facts();
     facts.fn_touched = ctx.fn_touched.clone();
@@ -933,9 +941,16 @@ struct Recorded {
     // Tier 3a: the trap set, evaluated beside nil_reads (the lowerer's
     // consume; the checker is not consulted)
     trap_reads: BTreeSet<NodeId>,
+    // Tier 3b-i: the probe set, evaluated beside nil_reads — carried
+    // through the checker (the nil-literal law's one opened position
+    // keys on it) and consumed by the lowerer (the presence mint)
+    probe_reads: BTreeSet<NodeId>,
 }
 
 impl Analyzer {
+    // the carrier chain's eighth slot: the probe set rides beside the
+    // trap set (the two Tier-3 facts land together, one argument each)
+    #[allow(clippy::too_many_arguments)]
     fn into_recorded(
         self,
         adopt_lines: BTreeMap<String, usize>,
@@ -944,6 +959,7 @@ impl Analyzer {
         chk: checker::CheckFacts,
         nil_reads: BTreeSet<NodeId>,
         trap_reads: BTreeSet<NodeId>,
+        probe_reads: BTreeSet<NodeId>,
     ) -> Recorded {
         Recorded {
             ledger: self.ledger,
@@ -962,6 +978,7 @@ impl Analyzer {
             chk,
             nil_reads,
             trap_reads,
+            probe_reads,
         }
     }
 
@@ -1034,6 +1051,7 @@ impl Recorded {
 
         let nil_reads = self.nil_reads;
         let trap_reads = self.trap_reads;
+        let probe_reads = self.probe_reads;
 
         let substitutions = self.lattice.unknowns.take_subs();
 
@@ -1090,6 +1108,7 @@ impl Recorded {
             nil_read_candidates: std::mem::take(&mut self.reads.nil_read_candidates),
             nil_reads,
             trap_reads,
+            probe_reads,
             eq_folds: self.chk.eq_folds,
             cell_children,
             fn_scope_keys: self.fn_scope_keys,

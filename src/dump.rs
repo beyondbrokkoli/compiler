@@ -364,6 +364,13 @@ pub fn render_shape(facts: &ShapeFacts, ast: &[Stmt]) -> String {
         }
     }
 
+    if !facts.probe_reads.is_empty() {
+        emitf("probe-reads:".into());
+        for node in &facts.probe_reads {
+            emitf(format!("  probe @line {} (nil eq)", line_of(*node)));
+        }
+    }
+
     if !facts.stored_ctor_parents.is_empty() {
         let list = facts
             .stored_ctor_parents

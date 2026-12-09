@@ -917,6 +917,27 @@ impl Analyzer {
                     }
                     BinOp::Equal | BinOp::NotEqual => {
                         self.pin_scalar_pair(rec, left, &lt, right, &rt);
+                        // Tier 3b-i: a bracket read beside the nil literal
+                        // is a probe candidate — the comparison needs a
+                        // PRESENCE answer from the runtime, not the cell's
+                        // value (A1 F2: no value test for nil, ever). The
+                        // evaluation subtracts nil_reads: a proven-absent
+                        // operand folds at the checker (13d extended —
+                        // absent == nil is true), so its entry would
+                        // collide with the fold ruling. Field stays out:
+                        // the str lane's key-lane check eats a dot read;
+                        // an absent dot read folds through nil_reads
+                        // alone. Gate only: the default surface keeps the
+                        // release-only nil-literal law untouched (D1).
+                        if self.nil_gate() {
+                            for (e, other) in [(left, right), (right, left)] {
+                                if matches!(**e, Expr::Index { .. })
+                                    && matches!(**other, Expr::Nil { .. })
+                                {
+                                    self.reads.probe_read_candidates.insert(e.id());
+                                }
+                            }
+                        }
                     }
                     BinOp::Concat => {}
                 }

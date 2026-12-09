@@ -295,6 +295,28 @@ pub struct ShapeFacts {
     // ever traps. Equality/concat stay out (the nil-probe row, not the
     // trap row); the unary and store faces are the next slice.
     pub trap_reads: BTreeSet<NodeId>,
+    // Tier 3b-i (nil-presence-design §2, the nil-probe row —
+    // split-presence): the bracket reads the nil literal is compared
+    // against under == / ~= — the probe set. The walk records every
+    // bracket read whose eq/ne sibling is the nil literal
+    // (--nil=minimal only; Field stays out — the str lane's key-lane
+    // check eats a dot read); the evaluation subtracts nil_reads (a
+    // proven-absent operand folds true/false at the checker, 13d
+    // extended — the probe fact must not collide with the fold
+    // ruling) and the lowerer mints the presence call — alm_tbl_has,
+    // an i64 bool — INSTEAD of the operand's load; the comparison
+    // consumes presence against zero (has == 0 IS `== nil`). The
+    // probe is the trap's zero-fill predicate read as its complement
+    // — one law, two faces — so it fires exactly where the plain get
+    // would zero-fill's complement sits: a present cell answers
+    // present (the t[0] control rides it; Present is not a tracked
+    // tier, so no compile-time fold exists to replace the call).
+    // Repr-independent: no CellRepr generic, every elem face and both
+    // key lanes ride. Two Indeterminate reads compared to each other
+    // (`t[i] == t[j]`) stay OUT — no nil sibling, no candidate — and
+    // agree by accident (nil==nil true, 0==0 true); recorded, not
+    // ruled.
+    pub probe_reads: BTreeSet<NodeId>,
     // Card 13d: the eq folds the checker ruled — a BinOp node keyed to
     // the constant its comparison folds onto (true/false), because one
     // operand is a proven-absent read and the other is a pinned scalar

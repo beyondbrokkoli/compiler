@@ -217,6 +217,15 @@ fn write_instr(
         Instr::TableLen { target, table } => {
             let _ = writeln!(out, "  %v{} = tbl-len %v{}", target.id, table.id);
         }
+        Instr::TableHas { target, table, key } => {
+            let _ = writeln!(
+                out,
+                "  %v{} = table-has %v{}[%v{}]",
+                target.id,
+                table.id,
+                key.id()
+            );
+        }
         Instr::AnyPack { target, source } => {
             let (reg, elem) = match source {
                 PackRegs::Int(r) => (r.id, "Int"),
