@@ -36,24 +36,34 @@ pub(super) enum GuardedConsumer<'a> {
 }
 
 impl<'a> IrLowerer<'a> {
-    pub(super) fn lower_guarded_read(
+    /// The read's own prologue, shared by every guarded consumer: obj
+    /// and key lower ONCE (both arms consume them, and a second
+    /// lowering would double side effects), the elem face comes off the
+    /// obj, the table register off its pointer.
+    pub(super) fn lower_read_parts(
         &mut self,
         read: &Expr,
-        consumer: GuardedConsumer<'_>,
-        reg: RegId,
-    ) -> Result<TypedReg, LowerError> {
+    ) -> Result<(Reg<Ptr>, TableKey, Ty), LowerError> {
         let Expr::Index { obj, key, .. } = read else {
             panic!(
                 "the guarded value lowers a bracket read — the walk \
                  records Expr::Index only (Field stays out, the str lane)"
             );
         };
-        // obj and key lower ONCE, before the branch — both arms consume
-        // them, and a second lowering would double side effects.
         let t_any = self.lower_expr(obj, None)?.reg;
         let key = self.lower_index_key(key)?;
         let target_ty = self.elem_face_of(obj)?;
         let t_reg = ptr_of(t_any)?;
+        Ok((t_reg, key, target_ty))
+    }
+
+    pub(super) fn lower_guarded_read(
+        &mut self,
+        read: &Expr,
+        consumer: GuardedConsumer<'_>,
+        reg: RegId,
+    ) -> Result<TypedReg, LowerError> {
+        let (t_reg, key, target_ty) = self.lower_read_parts(read)?;
         // the eager sibling rides source order: obj, key, sibling, probe
         let sibling = match &consumer {
             GuardedConsumer::EqScalar { sibling, .. } => Some(self.lower_expr(sibling, None)?.reg),
@@ -142,6 +152,185 @@ impl<'a> IrLowerer<'a> {
                 reg: AnyReg::Any(Reg::new(reg)),
                 ty: Ty::Any,
             },
+        })
+    }
+
+    /// The two-probe comparison (Card 21 — the lead's finalized sheet,
+    /// Q13 CLOSED): an eq/ne whose BOTH operands are bracket reads.
+    /// Two shapes, one law:
+    ///   - both Indeterminate — the 2-probe tree: both (obj, key) pairs
+    ///     lower EAGERLY in source order before any probe, then
+    ///     presence parity answers the mixed case (one present, one
+    ///     absent is the scalar/nil comparison's own answer), both
+    ///     absent bakes nil == nil's true, both present loads and
+    ///     compares the plain typed cells — zero boxing, the
+    ///     comparison never touches a dynamic cell;
+    ///   - exactly one proven absent — the tree's own reduction: the
+    ///     absent side IS the nil value (13d's law), so the answer is
+    ///     the surviving read's presence alone, has == 0 IS `read ==
+    ///     nil` (the Card 17 probe's own mint and ~= face). The absent
+    ///     side lowers through its own consume (the nil value; it never
+    ///     touches the table) and its mint is discarded — a side
+    ///     effect it cannot carry, since the walk's absence record
+    ///     requires a name base.
+    ///
+    /// Both shapes are runtime-arbitrated: the presence call answers,
+    /// the present cells compare.
+    pub(super) fn lower_two_probe_eq(
+        &mut self,
+        left: &Expr,
+        right: &Expr,
+        negate: bool,
+        reg: RegId,
+    ) -> Result<TypedReg, LowerError> {
+        match (
+            self.shape.nil_reads.contains(&left.id()),
+            self.shape.nil_reads.contains(&right.id()),
+        ) {
+            (false, false) => self.lower_two_probe_tree(left, right, negate, reg),
+            (false, true) => self.lower_nil_sibling_eq(left, right, true, negate, reg),
+            (true, false) => self.lower_nil_sibling_eq(right, left, false, negate, reg),
+            (true, true) => unreachable!(
+                "the evaluator excluded the both-absent eq — the 13d \
+                 fold's own arm answers it nil == nil's true"
+            ),
+        }
+    }
+
+    /// The full 2-probe tree.
+    fn lower_two_probe_tree(
+        &mut self,
+        left: &Expr,
+        right: &Expr,
+        negate: bool,
+        reg: RegId,
+    ) -> Result<TypedReg, LowerError> {
+        // the eager contract, both sides of it: both (obj, key) pairs
+        // lower ONCE, in source order, before any probe
+        let (lt_reg, lkey, lty) = self.lower_read_parts(left)?;
+        let (rt_reg, rkey, rty) = self.lower_read_parts(right)?;
+        // the two probes — the Card 17 mint, repr-independent, both key
+        // lanes ride
+        let has_l = self.next_reg();
+        self.emit(bridges::table_has(Reg::new(has_l), lt_reg, lkey));
+        let has_r = self.next_reg();
+        self.emit(bridges::table_has(Reg::new(has_r), rt_reg, rkey));
+        // presence parity: one present and one absent is the scalar/nil
+        // comparison's own answer (false for ==, true for ~=)
+        let same = self.next_reg();
+        self.cmp3(bridges::eq::<Int>, same, Reg::new(has_l), Reg::new(has_r));
+        let mismatch_bb = self.new_block();
+        let same_bb = self.new_block();
+        let join_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+            cond: Reg::new(same),
+            true_block: same_bb,
+            false_block: mismatch_bb,
+        });
+        self.current_block = mismatch_bb;
+        let m = self.next_reg();
+        self.emit(bridges::load_bool(Reg::new(m), negate));
+        self.terminate(Terminator::Jump(join_bb));
+        // same presence: both absent answers nil == nil, both present
+        // loads and compares the plain typed cells (the faces are the
+        // checker's compatible pair)
+        self.current_block = same_bb;
+        let zero = self.next_reg();
+        self.emit(bridges::load_int(Reg::new(zero), 0));
+        let absent_cond = self.next_reg();
+        self.cmp3(
+            bridges::eq::<Int>,
+            absent_cond,
+            Reg::new(has_l),
+            Reg::new(zero),
+        );
+        let absent_bb = self.new_block();
+        let present_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+            cond: Reg::new(absent_cond),
+            true_block: absent_bb,
+            false_block: present_bb,
+        });
+        self.current_block = absent_bb;
+        let a = self.next_reg();
+        self.emit(bridges::load_bool(Reg::new(a), !negate));
+        self.terminate(Terminator::Jump(join_bb));
+        self.current_block = present_bb;
+        let ll = self.next_reg();
+        let load_l = self.table_get(ll, lt_reg, lkey, &lty);
+        let rl = self.next_reg();
+        let load_r = self.table_get(rl, rt_reg, rkey, &rty);
+        let cmp = self.next_reg();
+        match ord_pair(load_l, load_r)? {
+            OrdPair::II(x, y) => self.cmp3(bridges::eq, cmp, x, y),
+            OrdPair::FF(x, y) => self.cmp3(bridges::eq, cmp, x, y),
+            OrdPair::BB(x, y) => self.cmp3(bridges::eq, cmp, x, y),
+            OrdPair::SS(x, y) => self.cmp3(bridges::eq, cmp, x, y),
+            OrdPair::PP(x, y) => self.cmp3(bridges::eq, cmp, x, y),
+            OrdPair::AA(x, y) => self.cmp3(bridges::eq, cmp, x, y),
+        }
+        let present_val = if negate {
+            let n = self.next_reg();
+            self.emit(bridges::not(Reg::new(n), Reg::new(cmp)));
+            AnyReg::Bool(Reg::new(n))
+        } else {
+            AnyReg::Bool(Reg::new(cmp))
+        };
+        self.terminate(Terminator::Jump(join_bb));
+        // join: the three answers meet in Bool.
+        self.current_block = join_bb;
+        self.emit(bridges::phi(
+            RegKind::Bool,
+            reg,
+            vec![
+                (mismatch_bb, AnyReg::Bool(Reg::new(m))),
+                (absent_bb, AnyReg::Bool(Reg::new(a))),
+                (present_bb, present_val),
+            ],
+        ));
+        Ok(TypedReg {
+            reg: AnyReg::Bool(Reg::new(reg)),
+            ty: Ty::Bool,
+        })
+    }
+
+    /// The tree's reduction: exactly one operand proven absent. The
+    /// absent side IS the nil value, so the surviving read's presence
+    /// alone answers — has == 0 IS `read == nil` (the Card 17 probe's
+    /// own mint), its negation IS `read ~= nil`.
+    fn lower_nil_sibling_eq(
+        &mut self,
+        read: &Expr,
+        absent: &Expr,
+        read_is_left: bool,
+        negate: bool,
+        reg: RegId,
+    ) -> Result<TypedReg, LowerError> {
+        // source order: the left operand first, whichever it carries.
+        // The absent side lowers through its own consume — the nil
+        // value, 13d's law — and the mint is discarded.
+        let (t_reg, key, _ty) = if read_is_left {
+            let parts = self.lower_read_parts(read)?;
+            let _ = self.lower_expr(absent, None)?;
+            parts
+        } else {
+            let _ = self.lower_expr(absent, None)?;
+            self.lower_read_parts(read)?
+        };
+        let has = self.next_reg();
+        self.emit(bridges::table_has(Reg::new(has), t_reg, key));
+        let zero = self.next_reg();
+        self.emit(bridges::load_int(Reg::new(zero), 0));
+        if negate {
+            let eq_reg = self.next_reg();
+            self.cmp3(bridges::eq::<Int>, eq_reg, Reg::new(has), Reg::new(zero));
+            self.emit(bridges::not(Reg::new(reg), Reg::new(eq_reg)));
+        } else {
+            self.cmp3(bridges::eq::<Int>, reg, Reg::new(has), Reg::new(zero));
+        }
+        Ok(TypedReg {
+            reg: AnyReg::Bool(Reg::new(reg)),
+            ty: Ty::Bool,
         })
     }
 }

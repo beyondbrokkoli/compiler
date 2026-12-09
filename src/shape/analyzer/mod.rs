@@ -326,6 +326,12 @@ struct ReadSideState {
     // store side routes from trap_store_read_candidates at evaluation)
     // — gated on --nil=minimal, empty on the default surface
     box_read_candidates: BTreeSet<NodeId>,
+    // Tier 3b: the two-probe eq — the eq/ne comparisons whose BOTH
+    // operands are bracket reads (see facts.rs two_probe_eqs) — gated
+    // on --nil=minimal, empty on the default surface. The value carries
+    // the two operand nodes: the evaluation reads their nil_reads
+    // membership (both absent stays out — the 13d fold's own arm).
+    two_probe_eq_candidates: BTreeMap<NodeId, (NodeId, NodeId)>,
 }
 
 struct LayoutFactsState {
@@ -651,6 +657,7 @@ pub fn analyze(ctx: &AnalysisContext<'_>, walk_pins: bool, surface: &Surface) ->
             probe_read_candidates: BTreeSet::new(),
             guarded_eq_read_candidates: BTreeSet::new(),
             box_read_candidates: BTreeSet::new(),
+            two_probe_eq_candidates: BTreeMap::new(),
         },
         layout: LayoutFactsState {
             name_dense: BTreeMap::new(),
@@ -737,6 +744,7 @@ pub fn analyze(ctx: &AnalysisContext<'_>, walk_pins: bool, surface: &Surface) ->
     let probe_reads = a.evaluate_probe_reads(&nil_reads);
     let guarded_eq_reads = a.evaluate_guarded_eq_reads(&nil_reads);
     let box_exit_reads = a.evaluate_box_exit_reads(&nil_reads);
+    let two_probe_eqs = a.evaluate_two_probe_eqs(&nil_reads);
 
     let adopt_lines: BTreeMap<String, usize> = {
         let mut m = BTreeMap::new();
@@ -796,6 +804,7 @@ pub fn analyze(ctx: &AnalysisContext<'_>, walk_pins: bool, surface: &Surface) ->
         elems: static_elems.clone(),
         nil_reads: nil_reads.clone(),
         probe_reads: probe_reads.clone(),
+        two_probe_eqs: two_probe_eqs.clone(),
         fn_def_sites: a.fn_def_sites.clone(),
         fn_captures: a.fn_captures.clone(),
         fn_capture_depths: a.fn_capture_depths.clone(),
@@ -875,6 +884,7 @@ pub fn analyze(ctx: &AnalysisContext<'_>, walk_pins: bool, surface: &Surface) ->
             probe_reads,
             guarded_eq_reads,
             box_exit_reads,
+            two_probe_eqs,
         )
         .into_facts();
     facts.fn_touched = ctx.fn_touched.clone();
@@ -982,13 +992,17 @@ struct Recorded {
     // Q15's invariant)
     guarded_eq_reads: BTreeSet<NodeId>,
     box_exit_reads: BTreeSet<NodeId>,
+    // Tier 3b: the two-probe eq set, evaluated beside nil_reads —
+    // carried through the checker (the mixed shape's acceptance keys on
+    // it) and consumed by the lowerer (the tree / its reduction)
+    two_probe_eqs: BTreeSet<NodeId>,
 }
 
 impl Analyzer {
-    // the carrier chain's ninth slot: the store-trap set rides beside
-    // the trap set (each Tier-3 fact lands one argument, the probe
-    // beside the trap, the store trap beside both); Card 20 lands the
-    // guarded value's two beside the probe
+    // the carrier chain's tenth slot: the two-probe eq rides beside the
+    // guarded value's two (each Tier-3 fact lands one argument, the
+    // probe beside the trap, the store trap beside both, the guarded
+    // value's two beside the probe, the two-probe eq beside them)
     #[allow(clippy::too_many_arguments)]
     fn into_recorded(
         self,
@@ -1002,6 +1016,7 @@ impl Analyzer {
         probe_reads: BTreeSet<NodeId>,
         guarded_eq_reads: BTreeSet<NodeId>,
         box_exit_reads: BTreeSet<NodeId>,
+        two_probe_eqs: BTreeSet<NodeId>,
     ) -> Recorded {
         Recorded {
             ledger: self.ledger,
@@ -1024,6 +1039,7 @@ impl Analyzer {
             probe_reads,
             guarded_eq_reads,
             box_exit_reads,
+            two_probe_eqs,
         }
     }
 
@@ -1100,6 +1116,7 @@ impl Recorded {
         let probe_reads = self.probe_reads;
         let guarded_eq_reads = self.guarded_eq_reads;
         let box_exit_reads = self.box_exit_reads;
+        let two_probe_eqs = self.two_probe_eqs;
 
         let substitutions = self.lattice.unknowns.take_subs();
 
@@ -1160,6 +1177,7 @@ impl Recorded {
             probe_reads,
             guarded_eq_reads,
             box_exit_reads,
+            two_probe_eqs,
             eq_folds: self.chk.eq_folds,
             cell_children,
             fn_scope_keys: self.fn_scope_keys,

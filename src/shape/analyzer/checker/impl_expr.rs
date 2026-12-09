@@ -255,14 +255,27 @@ impl Checker {
                         // two proven-absent reads are both nil; Any
                         // stays dynamic (alm_any_eq compares whole
                         // cells), and Unknown/Tbl keep their existing
-                        // laws — no fold, no widening.
+                        // laws — no fold, no widening. Card 21 sharpens
+                        // the sibling gate: a READ sibling (bracket or
+                        // dot) that is not itself proven absent can BE
+                        // nil at runtime — Indeterminate or Present —
+                        // so baking the constant from its elem face was
+                        // unsound (t[j] == u[2] with u[2] proven absent
+                        // folded false where the Luas answer nil ==
+                        // nil's true — measured live since Card 17). The
+                        // fold keeps its pinned-scalar law for non-read
+                        // siblings only; the read-sibling comparisons
+                        // ride Card 21's facts (the two-probe tree and
+                        // its reduction) or the plain path.
                         let nil_l = self.ctx.nil_reads.contains(&left.id());
                         let nil_r = self.ctx.nil_reads.contains(&right.id());
+                        let read_l = matches!(**left, Expr::Index { .. } | Expr::Field { .. });
+                        let read_r = matches!(**right, Expr::Index { .. } | Expr::Field { .. });
                         let fold = if nil_l && nil_r {
                             Some(matches!(op, BinOp::Equal))
-                        } else if nil_l {
+                        } else if nil_l && !read_r {
                             pinned_scalar(&lat.resolve(&r)).then_some(!matches!(op, BinOp::Equal))
-                        } else if nil_r {
+                        } else if nil_r && !read_l {
                             pinned_scalar(&lat.resolve(&l)).then_some(!matches!(op, BinOp::Equal))
                         } else {
                             None
@@ -272,6 +285,19 @@ impl Checker {
                             return Ok(Ty::Bool);
                         }
                         self.pin_scalar_pair(lat, &l, &r)?;
+                        // Card 21: the mixed two-probe shape — exactly
+                        // one operand is a proven-absent read. The
+                        // absent side IS the nil value (13d's law), so
+                        // the comparison is the nil-probe comparison:
+                        // every elem face compares against nil (the
+                        // probe's own law — every face and both key
+                        // lanes ride), and the cross-type law does not
+                        // apply to the nil side's Any. The comparison
+                        // types Bool; the fact is a lowering fact — the
+                        // two-probe tree's reduction owns the mint.
+                        if nil_l != nil_r && self.ctx.two_probe_eqs.contains(&expr.id()) {
+                            return Ok(Ty::Bool);
+                        }
                         let l = lat.resolve(&l);
                         let r = lat.resolve(&r);
                         if l == Ty::Str && r == Ty::Str {

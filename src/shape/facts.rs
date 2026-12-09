@@ -368,9 +368,11 @@ pub struct ShapeFacts {
     // a table value; an Any/Unknown/Pending sibling can BE nil (nil ==
     // nil is true where the diamond would bake false), so it keeps the
     // plain path. Two reads compared to each other stay out — that is
-    // the 2-probe tree, Card 21 (the fold's read-sibling residual rides
-    // there too: the fold bakes false for absent-vs-Indeterminate where
-    // the Luas can answer true — measured, recorded, not ruled here).
+    // the 2-probe tree, Card 21's own family (`two_probe_eqs`, landed
+    // below: the fold's read-sibling residual closed there — the fold's
+    // gate now excludes read siblings, so an absent-vs-Indeterminate
+    // comparison rides the tree's reduction instead of baking false
+    // where the Luas can answer true).
     pub guarded_eq_reads: BTreeSet<NodeId>,
     // Tier 3b (nil-presence-design §2, the box-on-exit row — the
     // escaping-dynamic consumer): the bracket reads a VALUE consumer
@@ -393,6 +395,40 @@ pub struct ShapeFacts {
     // ACCEPTED across all unboxed presence consumers — D5's
     // zero-overhead layout takes precedence over a presence bitmap).
     pub box_exit_reads: BTreeSet<NodeId>,
+    // Tier 3b (nil-presence-design §2, the two-probe eq — the lead's
+    // finalized sheet, Q13 CLOSED): the eq/ne comparisons whose BOTH
+    // operands are bracket reads. The walk records the eq node keyed to
+    // its two operand nodes (--nil=minimal only; Field stays out — the
+    // str lane's key-lane check eats a dot read). The evaluation
+    // consults nil_reads: an eq whose operands are BOTH proven absent
+    // stays out — the 13d fold owns it (nil == nil is true, a constant,
+    // its own arm); what survives is the both-Indeterminate tree and
+    // the mixed reduction. The lowerer lowers the eq through
+    // lower_two_probe_eq: both (obj, key) pairs EAGERLY in source order
+    // before any probe (the guarded-value contract, both sides of it),
+    // then the 2-probe tree — presence parity first (has_l == has_r
+    // answering false for == when one side is present and one absent:
+    // the scalar/nil comparison's own answer), both-absent baking
+    // nil == nil's true, both-present loading and comparing the plain
+    // typed cells (zero boxing; the faces are the checker's compatible
+    // pair, the cross-type law untouched). The mixed shape — exactly
+    // one operand proven absent — is the tree's own reduction: the
+    // absent side IS the nil value (13d's law), so the answer is the
+    // surviving read's presence alone (has == 0 for ==, ~= its
+    // negation), and the fold's read-sibling collision dies at the
+    // checker (the fold's gate excludes read siblings — an
+    // Indeterminate read can BE nil at runtime, so baking nil OP
+    // sibling from its elem face was unsound; the absent side's Any
+    // face compares against nil in every face, the probe's own law).
+    // Runtime-arbitrated like the probe: the presence call answers,
+    // the present cells compare. The in-span hole answers PRESENT (F2 —
+    // the trap's own residual, verbatim; the universal in-span residual
+    // is ACCEPTED across all unboxed presence consumers — D5's
+    // zero-overhead layout takes precedence over a presence bitmap). A
+    // present Table<Any> cell can hold the nil VALUE (ALM_ANY_NIL) —
+    // the probe's own pre-existing residual class, the presence answer
+    // is the arbiter there too (recorded, not widened).
+    pub two_probe_eqs: BTreeSet<NodeId>,
     // Card 13d: the eq folds the checker ruled — a BinOp node keyed to
     // the constant its comparison folds onto (true/false), because one
     // operand is a proven-absent read and the other is a pinned scalar

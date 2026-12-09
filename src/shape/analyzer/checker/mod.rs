@@ -113,6 +113,15 @@ pub(super) struct CheckCtx {
     // are flag-gated), so the law's refusal holds there by
     // construction — D1 without a second gate flag.
     pub probe_reads: BTreeSet<NodeId>,
+    // Tier 3b: the two-probe eq set beside the probe set — the eq/ne
+    // comparisons whose BOTH operands are bracket reads (Card 21). The
+    // mixed shape's acceptance keys on it: exactly one operand proven
+    // absent makes the comparison a nil-probe comparison (the absent
+    // side IS the nil value, 13d's law), so every elem face compares
+    // against nil — the probe's own law — and the cross-type law does
+    // not apply. Empty on the default surface (the recorder is
+    // flag-gated), so nothing changes there by construction.
+    pub two_probe_eqs: BTreeSet<NodeId>,
     pub fn_def_sites: BTreeMap<NodeId, BTreeMap<String, Option<NodeId>>>,
     pub fn_captures: BTreeMap<NodeId, BTreeSet<String>>,
     pub fn_capture_depths: BTreeMap<NodeId, BTreeMap<String, usize>>,

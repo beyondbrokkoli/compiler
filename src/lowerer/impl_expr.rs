@@ -678,6 +678,29 @@ impl<'a> IrLowerer<'a> {
                 )
             }
             Expr::BinaryOp {
+                op: op @ (BinOp::Equal | BinOp::NotEqual),
+                left,
+                right,
+                ..
+            } if self.shape.two_probe_eqs.contains(&expr.id())
+                && !(self.shape.nil_reads.contains(&left.id())
+                    && self.shape.nil_reads.contains(&right.id())) =>
+            {
+                // Tier 3b: the two-probe comparison (Card 21). The walk
+                // recorded the eq — both operands bracket reads, and
+                // NOT both proven absent (the 13d fold's own arm owns
+                // that shape and answers it nil == nil's true). The
+                // plain path's zero-fill misses would answer the
+                // comparison (0 == 0's true where the Luas answer
+                // nil == 0's false — measured live on both lanes before
+                // the card), so both presences are probed and the
+                // tree/reduction answers from presence first. ZERO new
+                // IR variants, ZERO new runtime symbols — the tree is
+                // table_has + Branch + the plain typed get, the
+                // reduction the probe's own mint.
+                self.lower_two_probe_eq(left, right, matches!(op, BinOp::NotEqual), reg)
+            }
+            Expr::BinaryOp {
                 op, left, right, ..
             } => {
                 let TypedReg {

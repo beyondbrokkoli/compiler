@@ -333,6 +333,32 @@ impl Analyzer {
         out
     }
 
+    /// Tier 3b: the two-probe eq set — the eq/ne comparisons whose BOTH
+    /// operands are bracket reads and that are NOT the 13d fold's own
+    /// shape. The nil_reads consult is the fold's boundary, not a
+    /// subtraction mirror: an eq whose operands are BOTH proven absent
+    /// folds at the checker (nil == nil is true, 13d's own arm —
+    /// nil_minimal_absent pins the line), so its entry would collide
+    /// with the fold ruling; what survives is the both-Indeterminate
+    /// tree (the runtime arbitrates both presences) and the mixed
+    /// reduction (exactly one operand proven absent — the absent side
+    /// IS the nil value, the answer is the surviving read's presence
+    /// alone). No per-site pairs here: the same runtime-arbitration
+    /// argument as the trap's and probe's (a killed proof is exactly a
+    /// read the runtime must arbitrate, and Trap B's (InstanceId,
+    /// NodeId) rekey concern does not arise). The dead-weight residual
+    /// is the refusal class: an eq the checker refuses (a cross-scalar
+    /// face pair) never reaches the lowerer — the set stays a lowering
+    /// fact, never a static proof (Q15).
+    pub(super) fn evaluate_two_probe_eqs(&self, nil_reads: &BTreeSet<NodeId>) -> BTreeSet<NodeId> {
+        self.reads
+            .two_probe_eq_candidates
+            .iter()
+            .filter(|(_, (l, r))| !(nil_reads.contains(l) && nil_reads.contains(r)))
+            .map(|(eq, _)| *eq)
+            .collect()
+    }
+
     /// Tier 3b-iv: the store-trap set — the store's direct RHS bracket
     /// reads that are NOT proven absent AND whose destination still
     /// proves a homogeneous elem face at convergence. The nil_reads

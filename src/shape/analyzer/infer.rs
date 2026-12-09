@@ -954,9 +954,9 @@ impl Analyzer {
                         // The Nil sibling is the probe's record above
                         // (byte-identical); an Index or Field sibling is a
                         // READ whose own zero-fill would poison the
-                        // comparison — the 2-probe tree is Card 21's, not a
-                        // 1-probe diamond's (the fold's read-sibling
-                        // residual rides there too). Field stays out
+                        // comparison — the 2-probe tree is Card 21's own
+                        // record below (the fold's read-sibling residual
+                        // closed there). Field stays out
                         // everywhere (the str lane). Gate only: the
                         // default surface keeps the zero-render law
                         // untouched (D1).
@@ -972,6 +972,30 @@ impl Analyzer {
                                     self.reads.guarded_eq_read_candidates.insert(e.id());
                                 }
                             }
+                        }
+                        // Tier 3b (Card 21): the two-probe comparison —
+                        // BOTH operands bracket reads. The comparison
+                        // consumes BOTH reads' presences (and, both
+                        // present, both values): the plain path's
+                        // zero-fill misses would answer it (0 == 0's
+                        // true where the Luas answer nil == 0's false —
+                        // measured live on both lanes before the card).
+                        // The evaluation consults nil_reads: both
+                        // operands proven absent stays out (the 13d
+                        // fold's own arm — nil == nil is true, a
+                        // constant); the both-Indeterminate tree and the
+                        // mixed reduction (exactly one absent — the
+                        // absent side IS the nil value, 13d's law) are
+                        // the card's shapes. Field stays out (the str
+                        // lane). Gate only: the default surface keeps
+                        // the zero-render law untouched (D1).
+                        if self.nil_gate()
+                            && matches!(**left, Expr::Index { .. })
+                            && matches!(**right, Expr::Index { .. })
+                        {
+                            self.reads
+                                .two_probe_eq_candidates
+                                .insert(expr.id(), (left.id(), right.id()));
                         }
                     }
                     BinOp::Concat => {}
