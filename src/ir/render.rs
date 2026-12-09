@@ -341,6 +341,48 @@ fn write_instr(
                 cell_elem_name(elem)
             );
         }
+        Instr::TableGetTrapStore(g) => {
+            let (target, table, key, elem) = match g {
+                CellGet::Int {
+                    target,
+                    table,
+                    index,
+                } => (target.id, table.id, index, "Int"),
+                CellGet::Float {
+                    target,
+                    table,
+                    index,
+                } => (target.id, table.id, index, "Float"),
+                CellGet::Bool {
+                    target,
+                    table,
+                    index,
+                } => (target.id, table.id, index, "Bool"),
+                CellGet::Ptr {
+                    target,
+                    table,
+                    index,
+                } => (target.id, table.id, index, "Ptr"),
+                CellGet::Byte {
+                    target,
+                    table,
+                    index,
+                } => (target.id, table.id, index, "Byte"),
+                CellGet::Any {
+                    target,
+                    table,
+                    index,
+                } => (target.id, table.id, index, "Any"),
+            };
+            let _ = writeln!(
+                out,
+                "  %v{} = table-get-trap-store %v{}[%v{}] : elem {}",
+                target,
+                table,
+                key.id(),
+                cell_elem_name(elem)
+            );
+        }
         Instr::TableGet(g) => {
             let (target, table, key, elem) = match g {
                 CellGet::Int {

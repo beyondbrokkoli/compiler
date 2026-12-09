@@ -32,7 +32,10 @@ pub(super) fn plan_seams(program: &IrProgram) -> SeamPlan {
                     numbers[block.id][ii] = Some(probe);
                     probe += 1;
                 }
-                Instr::TableGet(_) | Instr::TableGetTrap(_) | Instr::TableSet { .. } => {
+                Instr::TableGet(_)
+                | Instr::TableGetTrap(_)
+                | Instr::TableGetTrapStore(_)
+                | Instr::TableSet { .. } => {
                     numbers[block.id][ii] = Some(probe);
                     probe += 1;
                 }

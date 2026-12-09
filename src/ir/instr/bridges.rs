@@ -267,6 +267,18 @@ pub fn table_get_trap<E: CellRepr>(target: Reg<E>, table: Reg<Ptr>, key: TableKe
     Instruction(Instr::TableGetTrap(E::get(target, table, key)))
 }
 
+// Tier 3b-iv: the store-face trap — the same cell get, the store-face
+// fatal. The RHS read is a typed consumer whose zero-fill miss the
+// store would LAND (the poison persists in the destination), so the
+// fatal fires before any store.
+pub fn table_get_trap_store<E: CellRepr>(
+    target: Reg<E>,
+    table: Reg<Ptr>,
+    key: TableKey,
+) -> Instruction {
+    Instruction(Instr::TableGetTrapStore(E::get(target, table, key)))
+}
+
 // Tier 3b-i: the presence probe — an i64 bool (1 present, 0 absent);
 // no CellRepr generic, presence is repr-independent. The nil-probe
 // comparison consumes it against zero.

@@ -106,6 +106,55 @@ pub(super) fn emit_cell_get_trap(
     }
 }
 
+// Tier 3b-iv: the store-face twin of emit_cell_get_trap. The faces are
+// the store's: the ptr face rides (Str/Tbl cells live on the esize-8
+// lane and the trap core is face-agnostic), so the Ptr arm mints the
+// store trap where the arith trap's Ptr arm downgrades. Byte/Any keep
+// the plain get (the honest downgrade — a nil RHS into an Any face
+// cell is expressible alm, the zero-render/box-on-exit law's
+// jurisdiction).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn emit_cell_get_trap_store(
+    g: &CellGet,
+    allocas: &mut String,
+    code: &mut String,
+    seam: usize,
+    decls: &mut Used,
+) {
+    match g {
+        CellGet::Int {
+            target,
+            table,
+            index,
+        } => emit_table_get_trap_store(target, table, index, allocas, code, seam, decls),
+        CellGet::Float {
+            target,
+            table,
+            index,
+        } => emit_table_get_trap_store(target, table, index, allocas, code, seam, decls),
+        CellGet::Bool {
+            target,
+            table,
+            index,
+        } => emit_table_get_trap_store(target, table, index, allocas, code, seam, decls),
+        CellGet::Ptr {
+            target,
+            table,
+            index,
+        } => emit_table_get_trap_store(target, table, index, allocas, code, seam, decls),
+        CellGet::Byte {
+            target,
+            table,
+            index,
+        } => emit_table_get(target, table, index, allocas, code, seam, decls),
+        CellGet::Any {
+            target,
+            table,
+            index,
+        } => emit_table_get(target, table, index, allocas, code, seam, decls),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn emit_cell_set(
     table: &Reg<Ptr>,
@@ -256,15 +305,67 @@ pub(super) fn emit_table_get_trap<E: Repr>(
     seam: usize,
     decls: &mut Used,
 ) {
+    emit_table_get_trap_sym(
+        SymId::TblGetTrap,
+        target,
+        table,
+        index,
+        allocas,
+        code,
+        seam,
+        decls,
+    )
+}
+
+// Tier 3b-iv: the store-face twin — the same call shape, the store
+// fatal (alm_tbl_get_trap_store). The faces are the store's: the ptr
+// face rides too (Str/Tbl cells live on the esize-8 lane and the trap
+// core is face-agnostic), so the CellGet::Ptr arm mints the store trap
+// where the arith trap's Ptr arm downgrades — a nil RHS would poison a
+// Table<Str> or row cell exactly as it poisons a scalar cell.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn emit_table_get_trap_store<E: Repr>(
+    target: &Reg<E>,
+    table: &Reg<Ptr>,
+    index: &TableKey,
+    allocas: &mut String,
+    code: &mut String,
+    seam: usize,
+    decls: &mut Used,
+) {
+    emit_table_get_trap_sym(
+        SymId::TblGetTrapStore,
+        target,
+        table,
+        index,
+        allocas,
+        code,
+        seam,
+        decls,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_table_get_trap_sym<E: Repr>(
+    sym: SymId,
+    target: &Reg<E>,
+    table: &Reg<Ptr>,
+    index: &TableKey,
+    allocas: &mut String,
+    code: &mut String,
+    seam: usize,
+    decls: &mut Used,
+) {
     let ety = E::storage();
     let f = seam;
 
-    decls.need(SymId::TblGetTrap);
+    decls.need(sym);
 
     allocas.push_str(&format!("  %ts{f}.dst = alloca {ety}\n", f = f, ety = ety));
 
     code.push_str(&format!(
-        "  call void @alm_tbl_get_trap(ptr %v{table}, i64 %v{index}, ptr %ts{f}.dst, i64 {esize})\n",
+        "  call void @{sym}(ptr %v{table}, i64 %v{index}, ptr %ts{f}.dst, i64 {esize})\n",
+        sym = sym.name(),
         f = f,
         table = table.id,
         index = index.id(),

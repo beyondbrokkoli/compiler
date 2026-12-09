@@ -40,8 +40,9 @@
 -- colliding. The probe fact is runtime-arbitrated, so the static kills
 -- do not apply and Trap B's (InstanceId, NodeId) rekey concern does
 -- not arise — noted, not acted on. The null-table answer is has=false
--- (the read zero-fills there; the probe answers absent) — documented,
--- not a fatal; whether the lead wants a fatal instead is owed.
+-- (the read zero-fills there; the probe answers absent) — RATIFIED by
+-- the lead (Q14 CLOSED, T3B-rulings.md §3.E; the law stands in
+-- alm_tbl_has's doc comments, no fatal).
 -- The fold lines close the slice's other half: a PROVEN-ABSENT
 -- operand folds at the checker (13d extended to the literal —
 -- absent == nil true, ~= nil false, nil == t[2] the same ruling from

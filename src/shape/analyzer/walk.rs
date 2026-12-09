@@ -599,6 +599,36 @@ impl Analyzer {
                 self.check_uses(rec, key)?;
 
                 let (vt, vsites, vlineage) = self.infer_expr(rec, value)?;
+
+                // Tier 3b-iv: the trap's store face — a bracket read in
+                // the store's direct RHS position is a store-trap
+                // candidate: the zero-fill miss does not stay local, the
+                // store LANDS it (the fake zero poisons the destination
+                // cell and corrupts its border — the Luas store nil
+                // here). The record keys on the read's own node id and
+                // carries the destination's RAW site set: the
+                // destination gate (Q10's amendment — Table<Any>
+                // destinations hold ALM_ANY_NIL, a nil RHS is expressible
+                // alm there routing to Card 20's box-on-exit, never a
+                // fatal) is checked at EVALUATION against the converged
+                // lattice, not here — the record-time face is per-pass
+                // and the accumulator unions across passes, so a
+                // destination that widens on a later pass must not keep
+                // a stale candidate alive. The value's infer_expr has
+                // already run (the Index arm ran once); the insert is
+                // order-free. Only the DIRECT RHS records: t[0] =
+                // f(t[j]) is a Call (f(nil) is legal Lua), t[0] = -t[j]
+                // rides the unary face's own record (Card 18). Field
+                // stays out everywhere (the str lane). Gate only: the
+                // default surface keeps the zero-render law untouched
+                // (D1).
+                if self.nil_gate() && matches!(*value, Expr::Index { .. }) {
+                    self.reads
+                        .trap_store_read_candidates
+                        .entry(value.id())
+                        .or_default()
+                        .extend(obj_sites.iter().copied());
+                }
                 self.check_uses(rec, value)?;
 
                 // Card 13c: the store's key folds into the site's written

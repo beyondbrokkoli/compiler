@@ -24,8 +24,10 @@
 -- DIRECT operand records: -f(t[j]) is a Call, not an Index — f(nil) is
 -- legal Lua that may return a number without arithmetic on its arg.
 -- Field (-t.k) stays out everywhere (the str lane's key-lane check
--- eats a dot read). The store face (t[i] = u[j]) stays owed — Card 19,
--- waits on the lead's Q10 ruling.
+-- eats a dot read). The store face landed beside it
+-- (nil_minimal_store_trap — the IndexAssign arm records the direct
+-- RHS read into the split set trap_store_reads, alm_tbl_get_trap_store
+-- mints with the store-worded fatal).
 local t = {10, 20}
 local j = 100
 print(-t[j])

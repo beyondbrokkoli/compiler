@@ -1,0 +1,20 @@
+# Tier 3b-iv: the trap's store face — the case comment in the .lua
+# carries the full law. The default lane keeps the zero-render law (the
+# silent 0 the store LANDS — the catalogued zero-render-absent split,
+# the same divergence nil_minimal_refuse_store pins: a read the walk
+# cannot see renders 0 and the store commits it); the toggle lane is
+# pinned by its own pins: the compile accepts (alm@nil=minimal) and the
+# run dies the store-worded fatal BEFORE any store lands
+# (exe@nil=minimal). The Luas print nil on both their lanes (they store
+# nil), so the pair agrees and no oracle is needed; no new catalog id —
+# the default lane's split rides the existing id (the lead's finalized
+# sheet, Q10's pin shape).
+alm: accept
+exe: out /0/
+split: zero-render-absent
+pair: agree
+lua54: out /nil/
+luajit: out /nil/
+alm@nil=minimal: accept
+exe@nil=minimal: fatal /cannot store nil into a typed table/
+lanes: --nil=minimal

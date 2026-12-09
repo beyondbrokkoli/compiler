@@ -482,15 +482,30 @@ impl<'a> IrLowerer<'a> {
                         ty: target_ty,
                     });
                 }
-                // Tier 3a: the guarded load. The walk recorded this
-                // read as a numeric-pair consumer's Indeterminate read
-                // (trap_reads — nil_reads subtracted, so a proven-absent
-                // operand never arrives: the checker refused it). The
-                // trap rides an int key and a scalar face — the faces
-                // arithmetic can consume; everything else is the plain
-                // get, the honest downgrade. The runtime fires exactly
-                // where the plain get zero-fills.
-                let out = if self.shape.trap_reads.contains(&expr.id())
+                // Tier 3b-iv: the store trap. The walk recorded this
+                // read as a store's DIRECT RHS (trap_store_reads —
+                // nil_reads subtracted, so a proven-absent RHS never
+                // arrives: it types Any and the existing store typing
+                // rules refuse; the destination gate rode the
+                // evaluation, so a Table<Any> destination never arrives
+                // either — its nil RHS is expressible alm, Card 20's
+                // box-on-exit owns it). The trap rides an int key and a
+                // scalar or ptr face — the faces a homogeneous store
+                // consumes (the ptr lane is wired here where the arith
+                // trap downgrades: a nil RHS poisons a Table<Str> or
+                // row cell exactly as it poisons a scalar cell); the
+                // str-KEY store downgrades (no skey trap symbol — Q11's
+                // gate), everything else is the plain get, the honest
+                // downgrade. The fatal fires on the READ, before any
+                // store lands.
+                let out = if self.shape.trap_store_reads.contains(&expr.id())
+                    && matches!(key, TableKey::Int(_))
+                    && matches!(
+                        target_ty,
+                        Ty::Int | Ty::Flt | Ty::Bool | Ty::Str | Ty::Tbl(_)
+                    ) {
+                    self.table_get_trap_store(reg, t_reg, key, &target_ty)
+                } else if self.shape.trap_reads.contains(&expr.id())
                     && matches!(key, TableKey::Int(_))
                     && matches!(target_ty, Ty::Int | Ty::Flt | Ty::Bool)
                 {

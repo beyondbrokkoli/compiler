@@ -304,6 +304,14 @@ struct ReadSideState {
     // facts.rs trap_reads) — gated on --nil=minimal, empty on the
     // default surface
     trap_read_candidates: BTreeSet<NodeId>,
+    // Tier 3b-iv: the store face's bracket reads — the store's direct
+    // RHS (see facts.rs trap_store_reads) — gated on --nil=minimal,
+    // empty on the default surface. The value carries the
+    // destination's RAW site set (roots/ghosts resolve at evaluation
+    // time, the nil_read_candidates discipline): the destination gate
+    // (Q10's amendment) reads the CONVERGED lattice, not the
+    // record-time face.
+    trap_store_read_candidates: BTreeMap<NodeId, BTreeSet<usize>>,
     // Tier 3b-i: the eq probe's bracket reads — the nil literal's
     // sibling under == / ~= (see facts.rs probe_reads) — gated on
     // --nil=minimal, empty on the default surface
@@ -629,6 +637,7 @@ pub fn analyze(ctx: &AnalysisContext<'_>, walk_pins: bool, surface: &Surface) ->
             nil_read_candidates: BTreeMap::new(),
             nil_read_poisoned: BTreeSet::new(),
             trap_read_candidates: BTreeSet::new(),
+            trap_store_read_candidates: BTreeMap::new(),
             probe_read_candidates: BTreeSet::new(),
         },
         layout: LayoutFactsState {
@@ -712,6 +721,7 @@ pub fn analyze(ctx: &AnalysisContext<'_>, walk_pins: bool, surface: &Surface) ->
     // converged events into idempotent unions.
     let nil_reads = a.evaluate_nil_reads();
     let trap_reads = a.evaluate_trap_reads(&nil_reads);
+    let trap_store_reads = a.evaluate_trap_store_reads(&nil_reads);
     let probe_reads = a.evaluate_probe_reads(&nil_reads);
 
     let adopt_lines: BTreeMap<String, usize> = {
@@ -847,6 +857,7 @@ pub fn analyze(ctx: &AnalysisContext<'_>, walk_pins: bool, surface: &Surface) ->
             chk_facts,
             nil_reads,
             trap_reads,
+            trap_store_reads,
             probe_reads,
         )
         .into_facts();
@@ -941,6 +952,10 @@ struct Recorded {
     // Tier 3a: the trap set, evaluated beside nil_reads (the lowerer's
     // consume; the checker is not consulted)
     trap_reads: BTreeSet<NodeId>,
+    // Tier 3b-iv: the store-trap set, evaluated beside nil_reads (the
+    // lowerer's consume; the checker is not consulted — the store
+    // trap is a lowering fact, the RHS read's typing is unchanged)
+    trap_store_reads: BTreeSet<NodeId>,
     // Tier 3b-i: the probe set, evaluated beside nil_reads — carried
     // through the checker (the nil-literal law's one opened position
     // keys on it) and consumed by the lowerer (the presence mint)
@@ -948,8 +963,9 @@ struct Recorded {
 }
 
 impl Analyzer {
-    // the carrier chain's eighth slot: the probe set rides beside the
-    // trap set (the two Tier-3 facts land together, one argument each)
+    // the carrier chain's ninth slot: the store-trap set rides beside
+    // the trap set (each Tier-3 fact lands one argument, the probe
+    // beside the trap, the store trap beside both)
     #[allow(clippy::too_many_arguments)]
     fn into_recorded(
         self,
@@ -959,6 +975,7 @@ impl Analyzer {
         chk: checker::CheckFacts,
         nil_reads: BTreeSet<NodeId>,
         trap_reads: BTreeSet<NodeId>,
+        trap_store_reads: BTreeSet<NodeId>,
         probe_reads: BTreeSet<NodeId>,
     ) -> Recorded {
         Recorded {
@@ -978,6 +995,7 @@ impl Analyzer {
             chk,
             nil_reads,
             trap_reads,
+            trap_store_reads,
             probe_reads,
         }
     }
@@ -1051,6 +1069,7 @@ impl Recorded {
 
         let nil_reads = self.nil_reads;
         let trap_reads = self.trap_reads;
+        let trap_store_reads = self.trap_store_reads;
         let probe_reads = self.probe_reads;
 
         let substitutions = self.lattice.unknowns.take_subs();
@@ -1108,6 +1127,7 @@ impl Recorded {
             nil_read_candidates: std::mem::take(&mut self.reads.nil_read_candidates),
             nil_reads,
             trap_reads,
+            trap_store_reads,
             probe_reads,
             eq_folds: self.chk.eq_folds,
             cell_children,

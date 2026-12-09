@@ -296,9 +296,36 @@ pub struct ShapeFacts {
     // trap row). Tier 3b-iv landed the unary face: the UnOp::Neg arm
     // records the negation's direct operand (an Expr::Index read only —
     // -f(t[j]) is a Call, f(nil) is legal Lua; Field stays out). The
-    // store face stays owed (Card 19 — waits on the lead's Q10
-    // ruling).
+    // store face landed beside it (trap_store_reads — the split set,
+    // its own wording and its own evaluator).
     pub trap_reads: BTreeSet<NodeId>,
+    // Tier 3b-iv (nil-presence-design §2, the typed-consumer row — the
+    // store face): the bracket reads a store's DIRECT RHS consumes —
+    // the store-trap set. The walk records every IndexAssign whose
+    // value is a bracket read (--nil=minimal only; Field stays out —
+    // the str lane's key-lane check eats a dot read; `t[0] = f(t[j])`
+    // is a Call, f(nil) is legal Lua; `t[0] = -t[j]` rides the unary
+    // face's own record, Card 18) keyed to the destination's raw site
+    // set; the evaluation subtracts nil_reads (a proven-absent RHS
+    // types Any and the existing store typing rules refuse it —
+    // nil_minimal_refuse_store's law, the trap is that refusal's
+    // dynamic-key face) and gates the destination: every destination
+    // site must carry a CONCRETE homogeneous elem face at convergence
+    // (Q10's amendment — Table<Any> holds ALM_ANY_NIL, a nil RHS is
+    // expressible alm there routing to Card 20's box-on-exit, never a
+    // fatal; a site that never decided, widened, or cannot resolve
+    // downgrades to the plain get, the honest miss). The lowerer mints
+    // the store trap — alm_tbl_get_trap_store, the guarded load with
+    // the store-face wording — for the intersection that survives with
+    // an int key and a scalar or ptr face: the trap fires on the READ,
+    // before any store lands (the plain get's zero-fill would poison
+    // the destination cell and corrupt its border — the Luas store nil
+    // here, the fake zero persists). Runtime-arbitrated like the trap
+    // row: the trap fires exactly where the plain get would zero-fill,
+    // so no present cell ever traps; the in-span holes stay the
+    // documented F2 residual; the str-KEY store downgrades (no skey
+    // trap symbol — Q11's gate).
+    pub trap_store_reads: BTreeSet<NodeId>,
     // Tier 3b-i (nil-presence-design §2, the nil-probe row —
     // split-presence): the bracket reads the nil literal is compared
     // against under == / ~= — the probe set. The walk records every

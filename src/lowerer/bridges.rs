@@ -247,6 +247,47 @@ impl IrLowerer<'_> {
         E::any(Reg::new(target))
     }
 
+    // Tier 3b-iv: the store-face trap — the same guarded load with the
+    // store-face wording. The store's RHS read is a typed consumer
+    // whose zero-fill miss the store would LAND (the poison persists
+    // in the destination cell and corrupts its border), so the fatal
+    // fires on the READ, before any store. The faces are the store's:
+    // Int/Flt/Bool ride the scalar lanes, Str/Tbl ride the esize-8 ptr
+    // lane (the trap core is face-agnostic); Byte/Any keep the plain
+    // get (the honest downgrade, never a wrong trap — a nil RHS into
+    // an Any face cell is expressible alm).
+    pub(super) fn table_get_trap_store(
+        &mut self,
+        target: crate::ir::RegId,
+        table: Reg<Ptr>,
+        index: TableKey,
+        elem: &Ty,
+    ) -> AnyReg {
+        let out = match CellTy::of(elem) {
+            CellTy::Int => self.get_trap_store::<Int>(target, table, index),
+            CellTy::Float => self.get_trap_store::<Float>(target, table, index),
+            CellTy::Bool => self.get_trap_store::<Bool>(target, table, index),
+            CellTy::Ptr => self.get_trap_store::<Ptr>(target, table, index),
+            CellTy::Byte => self.get::<Byte>(target, table, index),
+            CellTy::Any => self.get::<crate::ir::Any>(target, table, index),
+        };
+        string_repr(elem, out)
+    }
+
+    fn get_trap_store<E: CellRepr>(
+        &mut self,
+        target: crate::ir::RegId,
+        table: Reg<Ptr>,
+        index: TableKey,
+    ) -> AnyReg {
+        self.emit(mint::table_get_trap_store::<E>(
+            Reg::new(target),
+            table,
+            index,
+        ));
+        E::any(Reg::new(target))
+    }
+
     pub(super) fn emit_table_reserve(
         &mut self,
         table: Reg<Ptr>,

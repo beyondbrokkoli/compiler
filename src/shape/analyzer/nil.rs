@@ -263,4 +263,46 @@ impl Analyzer {
             .copied()
             .collect()
     }
+
+    /// Tier 3b-iv: the store-trap set — the store's direct RHS bracket
+    /// reads that are NOT proven absent AND whose destination still
+    /// proves a homogeneous elem face at convergence. The nil_reads
+    /// subtraction is the same mirror the trap and probe ride: a
+    /// proven-absent RHS types Any and the existing store typing rules
+    /// refuse it (nil_minimal_refuse_store — a homogeneous Table<T>
+    /// cannot store nil), so its entry would be dead weight at best and
+    /// a second ruling at worst. The destination gate is Q10's
+    /// amendment: Table<Any> destinations hold ALM_ANY_NIL, so a nil
+    /// RHS is expressible alm there routing to Card 20's box-on-exit —
+    /// never a fatal trap. The sites resolve HERE, against the
+    /// converged lattice (the nil_read_candidates discipline): the
+    /// record-time face is per-pass and the accumulator unions across
+    /// passes, so a destination that widened on a later pass must not
+    /// keep a stale candidate alive — the converged site_elem is the
+    /// face the runtime will actually allocate. An unresolvable site (a
+    /// root/boundary sentinel, an unresolved ghost) proves nothing: the
+    /// honest downgrade is the plain get, never a wrong trap.
+    pub(super) fn evaluate_trap_store_reads(
+        &self,
+        nil_reads: &BTreeSet<NodeId>,
+    ) -> BTreeSet<NodeId> {
+        let mut out = BTreeSet::new();
+        for (node, sites) in &self.reads.trap_store_read_candidates {
+            if nil_reads.contains(node) {
+                continue;
+            }
+            let homogeneous = sites.iter().all(|s| {
+                self.nil_real_site(*s).is_some_and(|site| {
+                    matches!(
+                        self.lattice.site_elem.get(site),
+                        Some(Ty::Int | Ty::Flt | Ty::Bool | Ty::Str | Ty::Tbl(_))
+                    )
+                })
+            });
+            if homogeneous {
+                out.insert(*node);
+            }
+        }
+        out
+    }
 }

@@ -154,6 +154,10 @@ pub unsafe extern "C" fn alm_tbl_len(t: *const AlmTable) -> i64 {
 // bound, so a border probe would falsely answer absent for a written
 // t[5] after t[0] = 1). Sparse-mode tables are exact (a map miss IS
 // absence).
+// RATIFIED (the lead's finalized sheet, T3B-rulings.md §3.E, Q14
+// CLOSED 12-09): the null-table answer stands as written — has=false,
+// no fatal — the exact complement of null_table_reads_zero!, one law
+// two faces alongside alm_tbl_len.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn alm_tbl_has(t: *const AlmTable, key: i64) -> i64 {
     if t.is_null() {
@@ -327,7 +331,7 @@ macro_rules! esize_register_lane {
 macro_rules! define_table_abi {
     (
         ptr_stores: [ $( $(#[$s_meta:meta])* $s_fn:ident => $s_core:ident ($($s_extra:expr),*) ),* $(,)? ],
-        ptr_loads:  [ $( $(#[$l_meta:meta])* $l_fn:ident => $l_core:ident ),* $(,)? ],
+        ptr_loads:  [ $( $(#[$l_meta:meta])* $l_fn:ident => $l_core:ident ($($l_extra:expr),*) ),* $(,)? ],
         reg_stores: [ $( $(#[$rs_meta:meta])* $rs_fn:ident => $rs_core:ident ($($rs_extra:expr),*) ),* $(,)? ],
         reg_loads:  [ $( $(#[$rl_meta:meta])* $rl_fn:ident => $rl_core:ident ),* $(,)? ],
     ) => {
@@ -353,9 +357,17 @@ macro_rules! define_table_abi {
                     dst: *mut u8,
                     esize: usize,
                 ) {
-                    unsafe {
-                        ptr_load_lane::<C>(t, key, dst, esize, $l_core::<C>, stringify!($l_fn))
-                    }
+                    // the ptr_stores mirror: the core is called
+                    // directly, the extra args spliced into the call —
+                    // the trap cores carry their fatal wording this way
+                    let cell = unsafe { $l_core::<C>(t, key $(, $l_extra)*) };
+                    debug_assert_eq!(
+                        esize,
+                        C::ESIZE,
+                        "{} caller esize mismatch against AlmTable header",
+                        stringify!($l_fn)
+                    );
+                    unsafe { C::store_dst(cell, dst) };
                 }
                 esize_dispatch!(t, lane(t, key, dst, esize), "has no cell repr");
             }
@@ -384,6 +396,15 @@ macro_rules! define_table_abi {
     };
 }
 
+// The two trap wordings, hoisted beside the define_table_abi!
+// invocation (the ptr_loads extra-arg pattern passes them into the
+// core): the arith/unary faces die Lua's own arithmetic wording
+// (Card 16/18), the store face dies the store law's own (Card 19 — a
+// homogeneous Table<T> cannot store nil, nil_minimal_refuse_store's
+// compile-time law; the trap is that refusal's dynamic-key face).
+const NIL_ARITH: &str = "alm runtime error: attempt to perform arithmetic on a nil value";
+const NIL_STORE: &str = "alm runtime error: cannot store nil into a typed table";
+
 define_table_abi! {
     ptr_stores: [
                                 alm_tbl_set => set_core(CellOwnership::BorrowedHandle),
@@ -395,9 +416,10 @@ define_table_abi! {
                                 alm_tbl_set_row_skey => set_skey_core(CellOwnership::OwnedRow),
     ],
     ptr_loads: [
-        alm_tbl_get => get_core,
-        alm_tbl_get_skey => get_skey_core,
-        alm_tbl_get_trap => get_trap_core,
+        alm_tbl_get => get_core(),
+        alm_tbl_get_skey => get_skey_core(),
+        alm_tbl_get_trap => get_trap_core(NIL_ARITH),
+        alm_tbl_get_trap_store => get_trap_core(NIL_STORE),
     ],
     reg_stores: [
         alm_tbl_set_any => set_core(CellOwnership::BorrowedHandle),
@@ -674,22 +696,6 @@ unsafe fn set_skey_core<C: CellRepr>(
     }
 }
 
-pub(crate) unsafe fn ptr_load_lane<C: CellRepr>(
-    t: *mut AlmTable,
-    key: i64,
-    dst: *mut u8,
-    esize: usize,
-    load: unsafe fn(*mut AlmTable, i64) -> C,
-    surface: &'static str,
-) {
-    debug_assert_eq!(
-        esize,
-        C::ESIZE,
-        "{surface} caller esize mismatch against AlmTable header"
-    );
-    unsafe { C::store_dst(load(t, key), dst) }
-}
-
 pub(crate) unsafe fn get_core<C: CellRepr>(t: *mut AlmTable, index: i64) -> C {
     let tbl = unsafe { &mut *t };
 
@@ -718,27 +724,33 @@ pub(crate) unsafe fn get_core<C: CellRepr>(t: *mut AlmTable, index: i64) -> C {
 // load. Verbatim get_core with every zero-fill miss swapped for the
 // fatal — the trap fires EXACTLY where the get would have rendered a
 // zero, so it can never fire on a cell the old read would have loaded
-// (no false traps, by construction). The wording is Lua's own, in the
-// runtime's user-death family (alm runtime error:). What stays outside
-// the trap's universe — documented, not accidental: the null-table
-// zero (this entry inherits the macro's null->0, matching get_core)
-// and the in-span reserve hole (a never-written cell and a cell
-// written zero are bit-identical, A1 F2 — the runtime cannot tell
+// (no false traps, by construction). The wording is the consumer
+// family's own, in the runtime's user-death family (alm runtime
+// error:): NIL_ARITH for the arithmetic and unary faces (Card 16/18),
+// NIL_STORE for the store face (Card 19 — the store would LAND the
+// zero the read zero-fills, poisoning the destination). What stays
+// outside the trap's universe — documented, not accidental: the
+// null-table zero (this entry inherits the macro's null->0, matching
+// get_core) and the in-span reserve hole (a never-written cell and a
+// cell written zero are bit-identical, A1 F2 — the runtime cannot tell
 // them apart; both stay the zero-render law's jurisdiction until a
 // presence bit exists). The off-by-one class — the loop that reads
 // past the end — is exactly `index >= tbl.len` and dies here.
-pub(crate) unsafe fn get_trap_core<C: CellRepr>(t: *mut AlmTable, index: i64) -> C {
-    const NIL_ARITH: &str = "alm runtime error: attempt to perform arithmetic on a nil value";
+pub(crate) unsafe fn get_trap_core<C: CellRepr>(
+    t: *mut AlmTable,
+    index: i64,
+    nil_msg: &'static str,
+) -> C {
     let tbl = unsafe { &mut *t };
 
     if is_str_key(index) {
-        alm_fatal!("{}", NIL_ARITH);
+        alm_fatal!("{}", nil_msg);
     }
 
     if tbl.mode == TableMode::Sparse {
         return match tbl.sparse_entries().and_then(|m| m.get(&index)) {
             Some(&lane) => C::from_lane(lane),
-            None => alm_fatal!("{}", NIL_ARITH),
+            None => alm_fatal!("{}", nil_msg),
         };
     }
 
@@ -746,7 +758,7 @@ pub(crate) unsafe fn get_trap_core<C: CellRepr>(t: *mut AlmTable, index: i64) ->
         return C::from_lane(lane);
     }
     if index < 0 || index >= tbl.len {
-        alm_fatal!("{}", NIL_ARITH);
+        alm_fatal!("{}", nil_msg);
     }
     let ptr = unsafe { tbl.data.add(index as usize * C::ESIZE) };
     unsafe { C::load_span(ptr) }

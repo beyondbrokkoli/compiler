@@ -364,6 +364,13 @@ pub fn render_shape(facts: &ShapeFacts, ast: &[Stmt]) -> String {
         }
     }
 
+    if !facts.trap_store_reads.is_empty() {
+        emitf("trap-store-reads:".into());
+        for node in &facts.trap_store_reads {
+            emitf(format!("  trap-store @line {} (store rhs)", line_of(*node)));
+        }
+    }
+
     if !facts.probe_reads.is_empty() {
         emitf("probe-reads:".into());
         for node in &facts.probe_reads {

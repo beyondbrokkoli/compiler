@@ -107,6 +107,14 @@ pub enum Instr {
     // trap_reads (numeric-pair consumers of an Indeterminate read,
     // --nil=minimal).
     TableGetTrap(CellGet),
+    // Tier 3b-iv: the store-face twin of the guarded load — the same
+    // cell get with the runtime's zero-fill misses swapped for the
+    // store-face fatal ("cannot store nil into a typed table"). Minted
+    // only in bridges.rs (the sole-mint law) for store RHS reads the
+    // walk recorded as trap_store_reads (a homogeneous destination,
+    // --nil=minimal): the fatal fires on the READ, before any store
+    // lands — the plain get's zero-fill would poison the destination.
+    TableGetTrapStore(CellGet),
     // Tier 3b-i: the presence probe — the split-presence row's i1
     // check. Answers PRESENCE, never a value (the zero-fill set's
     // complement — Card 16's predicate read as its other face), so no

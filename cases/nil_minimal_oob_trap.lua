@@ -25,8 +25,10 @@
 -- by the amortized span. Equality stays out of the trap row (the
 -- nil-probe row, split-presence). Tier 3b-iv landed the unary face
 -- (nil_minimal_neg_trap — the UnOp::Neg arm records the negation's
--- direct operand); the store face stays owed (Card 19, waits on the
--- lead's Q10 ruling).
+-- direct operand) and the store face (nil_minimal_store_trap — the
+-- IndexAssign arm records the direct RHS read into the split set
+-- trap_store_reads, alm_tbl_get_trap_store mints, the fatal fires
+-- BEFORE any store lands).
 local t = {10, 20}
 local j = 100
 print(t[0] + 1)

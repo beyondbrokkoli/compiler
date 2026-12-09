@@ -31,6 +31,7 @@ runtime_symbols! {
     TblFreeDetachedKeep => "alm_tbl_free_detached_keep" => "declare void @alm_tbl_free_detached_keep(ptr, ptr, i64)",
     TblGet => "alm_tbl_get" => "declare void @alm_tbl_get(ptr, i64, ptr, i64)",
     TblGetTrap => "alm_tbl_get_trap" => "declare void @alm_tbl_get_trap(ptr, i64, ptr, i64)",
+    TblGetTrapStore => "alm_tbl_get_trap_store" => "declare void @alm_tbl_get_trap_store(ptr, i64, ptr, i64)",
     TblSet => "alm_tbl_set" => "declare void @alm_tbl_set(ptr, i64, ptr)",
     TblSetRow => "alm_tbl_set_row" => "declare void @alm_tbl_set_row(ptr, i64, ptr)",
     TblGetAny => "alm_tbl_get_any" => "declare i64 @alm_tbl_get_any(ptr, i64)",
