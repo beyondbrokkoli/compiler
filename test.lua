@@ -69,6 +69,15 @@
 -- .want grammar (one directive per line, # comments, unknown = error):
 --   alm: accept | refuse /lua-pattern/
 --   exe: agree | out /pat/ | fatal /pat/
+--   alm@<lane>: accept | refuse /pat/      (criterion 6: the named
+--   exe@<lane>: agree | out /pat/ | fatal /pat/   lane's own verdict —
+--     <lane> is one of this case's labels: `default`, a matrix label
+--     (index-base=1, …, compat:lua5.4) or a lanes: label (nil=minimal,
+--     nil=minimal+dynamic=minimal, …). A pin naming no lane of the
+--     case is a load error. The unnamed alm:/exe: stay the default
+--     lane's pins; an @-pin grades its own lane's check (alm@) or run
+--     (exe@) with the same kind/pattern law. Pattern bodies carry no
+--     colon (the lex quirk every directive shares).)
 --   lua54: runs | out /pat/ | fails /pat/
 --   luajit: runs | out /pat/ | fails /pat/
 --   pair: agree | split
@@ -78,8 +87,9 @@
 --   lanes: <flagset>[, <flagset>…]  (explicit lanes; excludes matrix:)
 --   shift: on | off             (default on; off = every lane verbatim)
 --   oracle: lua-fails           (declared when both Luas fail the source)
--- alm/exe/split are judged on the default lane; stable on all lanes.
--- A split is green only where the .want pins its catalog id AND the
+-- alm/exe/split are judged on the default lane; stable on all lanes;
+-- an @-pinned lane is judged by its own pin. A split is green only
+-- where the .want pins its catalog id AND the
 -- excused lane's stdout matches the default lane's — an unpinned
 -- mismatch is split:?, red, on every lane. One surviving interpreter
 -- arbitrates too (verdict agree-one, tallied apart); pair-none — both
@@ -376,8 +386,16 @@ local function alm_run(src, flags, dir)
     return { kind = "bfail", err = rb.err, code = rb.code }
   end
   local rr = exec(dir, shq("./a"))
-  -- the runtime fatal aborts (SIGABRT): the message decides, the code confirms
-  if rr.err:find("alm fatal:", 1, true) then
+  -- the runtime fatal aborts (SIGABRT): the message decides, the code
+  -- confirms. Two marker spellings carry deliberate deaths — "alm
+  -- fatal:" (the invariant deaths: double free, released row) and
+  -- "alm runtime error:" (the Lua-faithful user deaths: the nil
+  -- index/len arms, the runtime n/0, the tonumber parse). Both are
+  -- alm_fatal! sites; the worded death must grade fatal, not crash —
+  -- criterion 6 (the per-lane pin) exists because these shapes could
+  -- not be pinned while the marker law knew one spelling.
+  if rr.err:find("alm fatal:", 1, true)
+    or rr.err:find("alm runtime error:", 1, true) then
     return { kind = "fatal", out = rr.out, err = rr.err, code = rr.code }
   end
   if rr.err:find("alm leak error", 1, true) then
@@ -831,7 +849,7 @@ end
 local function load_want(name)
   local f = io.open(CASES .. "/" .. name .. ".want", "r")
   if not f then return nil end
-  local w = { matrix = "full" }
+  local w = { matrix = "full", alm_at = {}, exe_at = {} }
   local seen = {}
   local ln = 0
   for line in f:lines() do
@@ -845,7 +863,41 @@ local function load_want(name)
       -- its second line, not a silent last-one-wins
       if seen[key] then die(name .. ".want line " .. ln .. ": duplicate " .. key .. " directive") end
       seen[key] = true
-      if key == "matrix" then
+      -- criterion 6: the lane-qualified forms alm@<lane>: and
+      -- exe@<lane>: pin a named lane's compile or run. The selector is
+      -- the case's own lane label (validated against the lane list
+      -- after load); the body parses exactly like the unqualified
+      -- form. Greedy lexing hands the key through the last colon
+      -- before the first space, so a preset label (compat:lua5.4)
+      -- selects fine — the body just may not carry a colon itself
+      -- (the lex quirk every directive shares).
+      local lbase, lsel = key:match("^([%a]+)@(.+)$")
+      if lbase == "alm" or lbase == "exe" then
+        local tbl = lbase == "alm" and w.alm_at or w.exe_at
+        if lbase == "alm" then
+          if rest == "accept" then
+            tbl[lsel] = { kind = "accept" }
+          else
+            local p = rest:match("^refuse%s+/(.*)/$")
+            if not p then bad() end
+            if p == "" then die(name .. ".want line " .. ln
+              .. ": empty refusal pattern — it would match anything") end
+            pin_pattern(name, ln, p)
+            tbl[lsel] = { kind = "refuse", pat = p }
+          end
+        else
+          if rest == "agree" then
+            tbl[lsel] = { kind = "agree" }
+          else
+            local kind, p = rest:match("^(%a+)%s+/(.*)/$")
+            if not kind or (kind ~= "out" and kind ~= "fatal") then bad() end
+            if p == "" then die(name .. ".want line " .. ln
+              .. ": empty exe pattern — it would match anything") end
+            pin_pattern(name, ln, p)
+            tbl[lsel] = { kind = kind, pat = p }
+          end
+        end
+      elseif key == "matrix" then
         if seen.lanes then
           die(name .. ".want line " .. ln .. ": matrix: and lanes: are mutually exclusive")
         end
@@ -1066,8 +1118,9 @@ local function judge(want, obs, check_only, add, note)
   end
 
   if check_only then
-    if want.exe or want.pair or want.split_id or want.stable == "agree" then
-      note("check-only: exe/pair/split/agree pins were not verified this run")
+    if want.exe or want.pair or want.split_id or want.stable == "agree"
+      or next(want.alm_at) or next(want.exe_at) then
+      note("check-only: exe/pair/split/agree/@-lane pins were not verified this run")
     end
     return
   end
@@ -1097,6 +1150,60 @@ local function judge(want, obs, check_only, add, note)
         add("exe: " .. want.exe .. " /" .. (want.exe_pat or "") .. "/ — observed: "
           .. tostring(d.run and d.run.kind) .. "\n"
           .. (d.run and (d.run.err ~= "" and d.run.err or d.run.out) or "(no run)"))
+      end
+    end
+  end
+
+  -- criterion 6: the per-lane pins. A named lane's compile (alm@) and
+  -- run (exe@) are graded directly by their own pin — not by
+  -- inheritance from the default lane's alm:/exe:. Everything else
+  -- about the lane is unchanged: an ICE anywhere is still red, a leak
+  -- still red, an unnamed split still red.
+  for _, dt in ipairs(obs.details) do
+    local ap = want.alm_at[dt.combo.label]
+    if ap then
+      if ap.kind == "accept" then
+        if dt.check.kind ~= "accept" then
+          add("alm@" .. dt.combo.label .. ": accept — the compile did not accept ("
+            .. dt.check.kind .. "):\n" .. (dt.check.err or ""))
+        end
+      elseif dt.check.kind ~= "refuse" then
+        add("alm@" .. dt.combo.label .. ": refuse /" .. ap.pat .. "/ — observed "
+          .. dt.check.kind .. (dt.check.err and ":\n" .. dt.check.err or ""))
+      elseif not dt.check.err:find(ap.pat, 1, false) then
+        add("alm@" .. dt.combo.label .. ": refuse /" .. ap.pat .. "/ — message mismatch:\n"
+          .. dt.check.err)
+      end
+    end
+    local ep = want.exe_at[dt.combo.label]
+    if ep then
+      local label = "exe@" .. dt.combo.label .. ": " .. ep.kind
+      if ep.kind == "agree" then
+        if obs.pair.kind ~= "consensus" then
+          add(label .. " — the Luas cannot arbitrate (" .. obs.pair.kind .. ")")
+        elseif not dt.run or dt.run.kind ~= "ran" then
+          add(label .. " — the exe did not run clean ("
+            .. tostring(dt.run and dt.run.kind) .. ")")
+        elseif dt.run.out ~= obs.pair.out then
+          add(label .. " — the exe diverged:\n-- exe --\n" .. dt.run.out
+            .. "-- lua --\n" .. obs.pair.out)
+        end
+      elseif ep.kind == "out" then
+        if not dt.run or dt.run.kind ~= "ran" then
+          add(label .. " /" .. ep.pat .. "/ — observed: "
+            .. tostring(dt.run and dt.run.kind) .. "\n"
+            .. (dt.run and (dt.run.err ~= "" and dt.run.err or dt.run.out) or "(no run)"))
+        elseif not dt.run.out:find(ep.pat, 1, false) then
+          add(label .. " /" .. ep.pat .. "/ — stdout was:\n" .. dt.run.out)
+        end
+      else
+        if not dt.run or dt.run.kind ~= "fatal" then
+          add(label .. " /" .. ep.pat .. "/ — observed: "
+            .. tostring(dt.run and dt.run.kind) .. "\n"
+            .. (dt.run and (dt.run.err ~= "" and dt.run.err or dt.run.out) or "(no run)"))
+        elseif not dt.run.err:find(ep.pat, 1, false) then
+          add(label .. " /" .. ep.pat .. "/ — message mismatch:\n" .. dt.run.err)
+        end
       end
     end
   end
@@ -1146,7 +1253,9 @@ local function judge(want, obs, check_only, add, note)
       add("unnamed split on " .. where .. why .. "\n-- exe --\n" .. ((dt.run and dt.run.out) or "")
         .. "-- lua --\n" .. (obs.pair.out or "(the Luas could not arbitrate)"))
     elseif dt.v == "fatal" then
-      if want.exe ~= "fatal" then
+      if want.exe_at[dt.combo.label] then
+        -- the per-lane pin grades this lane's fatal (kind + pattern)
+      elseif want.exe ~= "fatal" then
         add("unexpected fatal on " .. where .. ":\n" .. ((dt.run and dt.run.err) or ""))
       elseif not (dt.run and dt.run.err:find(want.exe_pat, 1, false)) then
         add("fatal pattern mismatch on " .. where .. ":\n" .. ((dt.run and dt.run.err) or ""))
@@ -1467,6 +1576,24 @@ for _, n in ipairs(names) do
   local luaarb = luaarb_for(arb, src, shifton, n)
   local pinned = want and want.split_id or nil
   local lanedef = want and (want.lanes or combos(want.matrix)) or combos("full")
+  -- criterion 6: a per-lane pin must name a lane this case runs — a
+  -- pin that names no lane can never apply, and a pardon that can
+  -- never apply is a load error, not silence (the split-id precedent)
+  if want then
+    local labels = {}
+    for _, c in ipairs(lanedef) do labels[c.label] = true end
+    for base, tbl in pairs({ alm = want.alm_at, exe = want.exe_at }) do
+      for sel in pairs(tbl) do
+        if not labels[sel] then
+          local list = {}
+          for _, c in ipairs(lanedef) do list[#list + 1] = c.label end
+          die(n .. ".want: " .. base .. "@" .. sel
+            .. " — no lane of this case carries that label (lanes: "
+            .. table.concat(list, ", ") .. ")")
+        end
+      end
+    end
+  end
   local obs = observe(n, src, arb, luaarb, lanedef, check_only, pinned)
   lanes_total = lanes_total + #obs.details
 
