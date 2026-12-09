@@ -717,6 +717,13 @@ pub(crate) unsafe fn get_core<C: CellRepr>(t: *mut AlmTable, index: i64) -> C {
         return C::from_lane(0);
     }
     let ptr = unsafe { tbl.data.add(index as usize * C::ESIZE) };
+    if index >= tbl.border {
+        alm_dbgln!(
+            "[hole] dense load beyond the border (possibly never-written): key {index} span {} border {}",
+            tbl.len,
+            tbl.border
+        );
+    }
     unsafe { C::load_span(ptr) }
 }
 
@@ -761,6 +768,13 @@ pub(crate) unsafe fn get_trap_core<C: CellRepr>(
         alm_fatal!("{}", nil_msg);
     }
     let ptr = unsafe { tbl.data.add(index as usize * C::ESIZE) };
+    if index >= tbl.border {
+        alm_dbgln!(
+            "[hole] dense trap-face load beyond the border (possibly never-written): key {index} span {} border {}",
+            tbl.len,
+            tbl.border
+        );
+    }
     unsafe { C::load_span(ptr) }
 }
 

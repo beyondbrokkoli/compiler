@@ -79,6 +79,7 @@ pub fn analyze_stage(
     walk_pins: bool,
     standalone: bool,
 ) -> Result<Analyzed, (Stage, Vec<Diagnostic>)> {
+    crate::alm_dbgln!("[surface] {surface:?}");
     let front = front(src, surface);
     if !front.is_ok() {
         return Err((Stage::Front, front.diagnostics));

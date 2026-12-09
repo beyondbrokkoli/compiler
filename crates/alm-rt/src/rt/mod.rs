@@ -129,6 +129,28 @@ macro_rules! alm_fatal {
 }
 pub(crate) use alm_fatal;
 
+// The visibility lane (ALM_DBG=1): the in-span hole's observation
+// probe — the compiler-side twin of src/debug.rs's alm_dbgln!. F2
+// makes a never-written cell and a written zero bit-identical, so no
+// value test for nil exists — but the growth tail is locatable from
+// the header: a dense load with key >= border && key < span landed
+// beyond the contiguous prefix, the residual class the `in-span-hole`
+// dialect law names (D1-rulings.md Q4). Zero cost off; the line is
+// the decision input Card 26's exact_grow_probe gates on.
+macro_rules! alm_dbgln {
+    ($($arg:tt)*) => {
+        if dbg_enabled() {
+            eprintln!($($arg)*);
+        }
+    };
+}
+pub(crate) use alm_dbgln;
+
+fn dbg_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("ALM_DBG").is_some())
+}
+
 pub use any::*;
 pub use async_rt::*;
 pub use exec::*;
