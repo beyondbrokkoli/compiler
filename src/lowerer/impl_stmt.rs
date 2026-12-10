@@ -340,7 +340,9 @@ impl<'a> IrLowerer<'a> {
                 }
 
                 match lane {
-                    StoreLane::Fast(FastProof::ReserveEnvelope { key: shape, .. }) => {
+                    StoreLane::Fast(FastProof::ReserveEnvelope {
+                        key: shape, sealed, ..
+                    }) => {
                         let TableKey::Int(k) = key else {
                             panic!(
                                 "a fast-store fact rides a non-integer key — \
@@ -349,7 +351,7 @@ impl<'a> IrLowerer<'a> {
                             );
                         };
                         let layout = self.lookup_layout_for(obj)?;
-                        self.table_set_fast(t_reg, k, v_reg, &store_elem, layout)?;
+                        self.table_set_fast(t_reg, k, v_reg, &store_elem, layout, !sealed)?;
                     }
                     StoreLane::Checked => match displace_keeps.filter(|k| !k.is_empty()) {
                         Some(keeps) if keeps.iter().any(|k| matches!(k, Keep::Slot)) => {
@@ -427,13 +429,19 @@ impl<'a> IrLowerer<'a> {
                 let mut conv_bound_reg: Option<Reg<Int>> = None;
                 let mut reserve_bound_reg: Option<Reg<Int>> = None;
                 let mut reserve_offset_reg: Option<Reg<Int>> = None;
-                if let (Some((_, plan)), Some(bound_expr)) = (&plan, conv_bound) {
+                // Card 29: the guard's pre-header register — the phi's
+                // entry input, the value the exit seal's `entered` test
+                // replays (entry < bound is the loop-ran-at-least-once
+                // law).
+                let mut guard_entry_reg: Option<Reg<Int>> = None;
+                if let (Some((guard, plan)), Some(bound_expr)) = (&plan, conv_bound) {
                     let saved_scopes = self.scopes.clone();
                     let TypedReg { reg: b_any, .. } = self.lower_expr(bound_expr, None)?;
                     self.scopes = saved_scopes;
                     let b_reg = int_of(b_any)?;
                     conv_bound_reg = Some(b_reg);
                     reserve_bound_reg = Some(b_reg);
+                    guard_entry_reg = Some(int_of(self.read_var(guard)?.reg)?);
                     if let Some(off) = plan.key_offset.filter(|off| *off != 0) {
                         let k_reg = self.next_reg();
                         self.emit(bridges::load_int(Reg::new(k_reg), off));
@@ -544,6 +552,49 @@ impl<'a> IrLowerer<'a> {
                 }
 
                 self.current_block = exit_block;
+
+                // Card 29: the exit seals. For every sealed (loop,
+                // base) claim the loop's final written extent is
+                // guard_final + (k + 1 - step) — the last iteration's
+                // guard value was guard_final - step, its store landed
+                // at index guard_final - step + k, and len is the
+                // highest written index + 1. The stamp is a max (a
+                // prior longer fill stays), and `entered` — the same
+                // entry < bound comparison the header made — keeps a
+                // never-run loop from stamping an extent nothing
+                // wrote. The bound+offset arithmetic already ran under
+                // the pre-header reserve, which fatals on overflow, so
+                // the extent add cannot wrap here.
+                if let (Some((guard, _)), Some(b_reg), Some(entry_reg)) =
+                    (&plan, conv_bound_reg, guard_entry_reg)
+                    && let Some(seals) = self.shape.seal_plans.get(&stmt.id())
+                {
+                    let final_reg = int_of(self.read_var(guard)?.reg)?;
+                    for (base, sp) in seals {
+                        let t_reg = ptr_of(self.read_var(base)?.reg)?;
+                        let ext_reg = match sp.k + 1 - sp.step {
+                            // The zero-skip idiom (the reserve's own
+                            // key_offset.filter): step-1 base-0 fills
+                            // — the overwhelming shape — take the
+                            // guard's final value directly.
+                            0 => final_reg,
+                            off => {
+                                let off_reg = self.next_reg();
+                                self.emit(bridges::load_int(Reg::new(off_reg), off));
+                                let sum_reg = self.next_reg();
+                                self.emit(bridges::add(
+                                    Reg::new(sum_reg),
+                                    final_reg,
+                                    Reg::new(off_reg),
+                                ));
+                                Reg::new(sum_reg)
+                            }
+                        };
+                        let ent_reg = self.next_reg();
+                        self.cmp3(bridges::less, ent_reg, entry_reg, b_reg);
+                        self.emit(bridges::table_span_seal(t_reg, ext_reg, Reg::new(ent_reg)));
+                    }
+                }
 
                 if !break_ctx.breaks.is_empty() {
                     for (i, (var, phi_reg, pre_layout)) in phis.iter().enumerate() {

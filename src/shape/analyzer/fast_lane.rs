@@ -11,6 +11,15 @@ struct LaneFrame {
     shadowed: BTreeSet<String>,
     entry_const: Option<i64>,
     entry_lb: Option<i64>,
+    // Card 29: the seal's shape facts, gathered during the same scan
+    // that mints the stores. cond_base is the conditional-depth the
+    // frame's own body top level sits at (a store minted deeper rides
+    // an if or a nested loop — it keeps the in-arm maintenance). step
+    // is the guard's uniform constant increment; step_broken records
+    // any guard movement the extent formula cannot model.
+    cond_base: u32,
+    step: Option<i64>,
+    step_broken: bool,
 }
 
 impl LaneFrame {
@@ -104,6 +113,15 @@ struct LaneSink<'a> {
     active_loops: Vec<NodeId>,
     completed: Vec<(String, NodeId, BTreeSet<NodeId>)>,
     late_assigned: BTreeSet<NodeId>,
+    // Card 29: the seal-kill ledger. seal_kills is (loop, base)-scoped
+    // (a read of the base inside the loop, a store minted under control
+    // flow, the base's binding shadowed or reassigned mid-loop);
+    // seal_loop_kills is loop-scoped (the guard's increment left the
+    // uniform-constant form). steps records each planned loop's final
+    // step verdict at its frame pop — None means unsealable.
+    seal_kills: BTreeSet<(NodeId, String)>,
+    seal_loop_kills: BTreeSet<NodeId>,
+    steps: BTreeMap<NodeId, Option<i64>>,
 }
 
 #[derive(Default)]
@@ -145,8 +163,11 @@ impl Analyzer {
             break_loops: BTreeSet::new(),
             other_writes: BTreeSet::new(),
             fill_proofs: BTreeMap::new(),
+            seal_kills: BTreeSet::new(),
+            seal_loop_kills: BTreeSet::new(),
+            steps: BTreeMap::new(),
         };
-        scan_stmts(stmts, &mut Vec::new(), &mut ConstEnv::new(), &mut sink);
+        scan_stmts(stmts, &mut Vec::new(), &mut ConstEnv::new(), &mut sink, 0);
         for (loop_id, hits) in sink.ctor {
             if let Some(plan) = self.layout.reserve_plans.get_mut(&loop_id) {
                 plan.ctor_reserves = hits;
@@ -208,6 +229,44 @@ impl Analyzer {
                 plan.key_offset = max_k;
             }
         }
+        // Card 29: the seal pass. A (loop, base) claim seals when its
+        // minted stores are all scalar (pre_header direct fills — the
+        // row_reserve route keeps its in-arm maintenance), the loop
+        // never broke, the guard kept its uniform constant step, and
+        // nothing killed the claim: no read of the base inside the
+        // loop, no store minted under control flow, no shadowing or
+        // reassignment of the base or the guard's form mid-loop.
+        let mut seal_plans: BTreeMap<NodeId, BTreeMap<String, super::super::facts::SealPlan>> =
+            BTreeMap::new();
+        for ((loop_id, base), rec) in &sink.claims {
+            if rec.poisoned || rec.minted.is_empty() {
+                continue;
+            }
+            let scalar_only = rec
+                .minted
+                .iter()
+                .all(|(s, _)| sink.fast.get(s).is_some_and(|e| !e.row_reserve));
+            if !scalar_only {
+                continue;
+            }
+            if sink.break_loops.contains(loop_id)
+                || sink.seal_loop_kills.contains(loop_id)
+                || sink.seal_kills.contains(&(*loop_id, base.clone()))
+            {
+                continue;
+            }
+            let Some(step) = sink.steps.get(loop_id).copied().flatten() else {
+                continue;
+            };
+            let Some(&(_, k)) = rec.minted.first() else {
+                continue;
+            };
+            seal_plans
+                .entry(*loop_id)
+                .or_default()
+                .insert(base.clone(), super::super::facts::SealPlan { k, step });
+        }
+        self.layout.seal_plans = seal_plans;
         self.layout.fast_stores = sink.fast;
     }
 }
@@ -281,17 +340,24 @@ fn scan_stmts(
     frames: &mut Vec<LaneFrame>,
     env: &mut ConstEnv,
     sink: &mut LaneSink,
+    cond: u32,
 ) {
     for stmt in stmts {
-        scan_stmt(stmt, frames, env, sink);
+        scan_stmt(stmt, frames, env, sink, cond);
     }
 }
 
-fn scan_stmt(stmt: &Stmt, frames: &mut Vec<LaneFrame>, env: &mut ConstEnv, sink: &mut LaneSink) {
+fn scan_stmt(
+    stmt: &Stmt,
+    frames: &mut Vec<LaneFrame>,
+    env: &mut ConstEnv,
+    sink: &mut LaneSink,
+    cond: u32,
+) {
     match stmt {
         Stmt::LocalDecl { names, exprs, .. } => {
             for expr in exprs {
-                scan_expr(expr, sink);
+                scan_expr(expr, sink, frames, cond);
             }
             for (name, expr) in names.iter().zip(exprs.iter()) {
                 if let Expr::TableCtor { entries, .. } = expr
@@ -308,7 +374,21 @@ fn scan_stmt(stmt: &Stmt, frames: &mut Vec<LaneFrame>, env: &mut ConstEnv, sink:
                     sink.other_writes.insert(name.clone());
                 }
             }
+            // Card 29: a binding declared inside the loop body under a
+            // claimed base's name replaces what the exit block would
+            // resolve — the seal reads the base's register at the
+            // loop's exit, so the claim loses its seal.
             for (idx, name) in names.iter().enumerate() {
+                for frame in frames.iter() {
+                    if frame.pre_header.contains(name) || frame.nested.contains(name) {
+                        sink.seal_kills.insert((frame.loop_id, name.clone()));
+                    }
+                    if frame.guard == *name {
+                        // The guard's own name shadowed mid-loop: the
+                        // uniform-increment story is over.
+                        sink.seal_loop_kills.insert(frame.loop_id);
+                    }
+                }
                 let init = match exprs.get(idx) {
                     Some(Expr::Integer { value, .. }) => Some(*value),
                     _ => None,
@@ -327,14 +407,48 @@ fn scan_stmt(stmt: &Stmt, frames: &mut Vec<LaneFrame>, env: &mut ConstEnv, sink:
             }
         }
         Stmt::Assignment { name, expr, .. } => {
-            scan_expr(expr, sink);
+            scan_expr(expr, sink, frames, cond);
             if !matches!(expr, Expr::TableCtor { entries, .. } if entries.is_empty()) {
                 sink.row_stored.insert(name.clone());
             }
             env.assign(name);
+            // Card 29: the guard's own increment carries the seal's
+            // step — it must be the canonical `guard = guard + const`
+            // form, at the body's top level, exactly once per loop
+            // body. Anything else (a foreign assignment, a conditional
+            // one, a second increment) breaks the extent formula. A
+            // reassignment of a claimed base's name moves the table
+            // the exit block would seal.
             for frame in frames.iter_mut() {
                 if frame.guard == *name {
                     frame.guard_assigned = true;
+                    let canonical = match expr {
+                        Expr::BinaryOp {
+                            op: BinOp::Add,
+                            left,
+                            right,
+                            ..
+                        } => {
+                            let left_guard = matches!(**left, Expr::Identifier { name: ref n, .. } if n == &frame.guard);
+                            match (&**right, left_guard) {
+                                (Expr::Integer { value, .. }, true) if *value >= 1 => Some(*value),
+                                _ => None,
+                            }
+                        }
+                        _ => None,
+                    };
+                    if cond != frame.cond_base {
+                        frame.step_broken = true;
+                    } else {
+                        match (canonical, frame.step, frame.step_broken) {
+                            (Some(c), None, false) => frame.step = Some(c),
+                            (Some(c), Some(s), false) if s == c => {}
+                            _ => frame.step_broken = true,
+                        }
+                    }
+                }
+                if frame.pre_header.contains(name) || frame.nested.contains(name) {
+                    sink.seal_kills.insert((frame.loop_id, name.clone()));
                 }
             }
             sink.note_late_assignment(name);
@@ -342,12 +456,21 @@ fn scan_stmt(stmt: &Stmt, frames: &mut Vec<LaneFrame>, env: &mut ConstEnv, sink:
         Stmt::IndexAssign {
             obj, key, value, ..
         } => {
-            scan_expr(obj, sink);
-            scan_expr(key, sink);
-            scan_expr(value, sink);
+            // The obj is scanned in full: a flat store's target is a
+            // bare Identifier (no kill — Identifiers never kill), and
+            // any Index in the obj chain (t[i][j] = …, the row-store
+            // spelling) READS its base to reach the row — the kill
+            // fires through scan_expr. (The bridge caught this one:
+            // nested_fill_minted_rows' `t[i] = {}; t[i][0] = i + 3`
+            // died the null-row fatal under a sealed claim, because
+            // the loop body's own t[i] read consulted an extent the
+            // sealed arm had stopped maintaining.)
+            scan_expr(obj, sink, frames, cond);
+            scan_expr(key, sink, frames, cond);
+            scan_expr(value, sink, frames, cond);
             let is_ctor = matches!(value, Expr::TableCtor { .. });
             let row_kind = is_ctor || sink.row_values.contains(&stmt.id());
-            claim_store(stmt.id(), obj, key, row_kind, frames, sink);
+            claim_store(stmt.id(), obj, key, row_kind, frames, sink, cond);
             if !sink.fast.contains_key(&stmt.id())
                 && let Some(base) = get_base_identifier(obj)
             {
@@ -368,7 +491,7 @@ fn scan_stmt(stmt: &Stmt, frames: &mut Vec<LaneFrame>, env: &mut ConstEnv, sink:
         Stmt::While {
             condition, body, ..
         } => {
-            scan_expr(condition, sink);
+            scan_expr(condition, sink, frames, cond);
             let enclosing: BTreeSet<NodeId> = sink.active_loops.iter().copied().collect();
             let plan_guard = extract_guard(condition)
                 .filter(|_| sink.plans.contains_key(&stmt.id()))
@@ -387,16 +510,23 @@ fn scan_stmt(stmt: &Stmt, frames: &mut Vec<LaneFrame>, env: &mut ConstEnv, sink:
                     shadowed: BTreeSet::new(),
                     entry_const: env.get(guard),
                     entry_lb: *entry_lb,
+                    cond_base: cond + 1,
+                    step: None,
+                    step_broken: false,
                 });
                 pushed = true;
             }
             sink.loop_depth += 1;
             sink.active_loops.push(stmt.id());
-            scan_block(body, frames, env, sink);
+            scan_block(body, frames, env, sink, cond + 1);
             sink.active_loops.pop();
             sink.loop_depth -= 1;
             if pushed {
-                frames.pop();
+                let frame = frames.pop().expect("pushed implies a frame");
+                sink.steps.insert(
+                    frame.loop_id,
+                    if frame.step_broken { None } else { frame.step },
+                );
                 sink.completed.push((
                     plan_guard.expect("pushed implies a guard"),
                     stmt.id(),
@@ -405,7 +535,7 @@ fn scan_stmt(stmt: &Stmt, frames: &mut Vec<LaneFrame>, env: &mut ConstEnv, sink:
             }
         }
         Stmt::Do { body, .. } => {
-            scan_block(body, frames, env, sink);
+            scan_block(body, frames, env, sink, cond);
         }
         Stmt::If {
             condition,
@@ -413,18 +543,20 @@ fn scan_stmt(stmt: &Stmt, frames: &mut Vec<LaneFrame>, env: &mut ConstEnv, sink:
             else_body,
             ..
         } => {
-            scan_expr(condition, sink);
+            scan_expr(condition, sink, frames, cond);
             let saved = snapshot(frames);
             let saved_env = env.clone();
             let mut then_frames = frames.clone();
             let mut then_env = env.clone();
-            scan_stmts(then_body, &mut then_frames, &mut then_env, sink);
+            scan_stmts(then_body, &mut then_frames, &mut then_env, sink, cond + 1);
             let mut else_frames = frames.clone();
             let mut else_env = env.clone();
-            scan_stmts(else_body, &mut else_frames, &mut else_env, sink);
+            scan_stmts(else_body, &mut else_frames, &mut else_env, sink, cond + 1);
             for (i, frame) in frames.iter_mut().enumerate() {
                 frame.guard_assigned =
                     saved[i].0 || then_frames[i].guard_assigned || else_frames[i].guard_assigned;
+                frame.step_broken =
+                    frame.step_broken || then_frames[i].step_broken || else_frames[i].step_broken;
             }
             restore(frames, &saved);
             *env = saved_env;
@@ -439,13 +571,13 @@ fn scan_stmt(stmt: &Stmt, frames: &mut Vec<LaneFrame>, env: &mut ConstEnv, sink:
         }
         Stmt::Print { exprs, .. } => {
             for e in exprs {
-                scan_expr(e, sink);
+                scan_expr(e, sink, frames, cond);
             }
         }
-        Stmt::Expr { expr, .. } => scan_expr(expr, sink),
+        Stmt::Expr { expr, .. } => scan_expr(expr, sink, frames, cond),
         Stmt::Return { value, .. } => {
             if let Some(e) = value {
-                scan_expr(e, sink);
+                scan_expr(e, sink, frames, cond);
             }
         }
         Stmt::Break { .. } => {
@@ -461,10 +593,11 @@ fn scan_block(
     frames: &mut Vec<LaneFrame>,
     env: &mut ConstEnv,
     sink: &mut LaneSink,
+    cond: u32,
 ) {
     let saved = snapshot(frames);
     env.enter_block();
-    scan_stmts(stmts, frames, env, sink);
+    scan_stmts(stmts, frames, env, sink, cond);
     for (frame, s) in frames.iter_mut().zip(&saved) {
         frame.guard_assigned = frame.guard_assigned || s.0;
     }
@@ -479,6 +612,7 @@ fn claim_store(
     row_kind: bool,
     frames: &[LaneFrame],
     sink: &mut LaneSink,
+    cond: u32,
 ) {
     let Some(base) = get_base_identifier(obj) else {
         return;
@@ -523,6 +657,13 @@ fn claim_store(
             && frame.pre_header.contains(base)
             && !frame.shadowed.contains(base)
         {
+            // Card 29: a store minted under an if or a nested loop is
+            // not the unconditional write the exit seal can account
+            // for — the claim keeps its fast stores but loses the
+            // seal, so the arm keeps the in-store extent maintenance.
+            if cond != frame.cond_base {
+                sink.seal_kills.insert((frame.loop_id, base.clone()));
+            }
             sink.fast.insert(
                 stmt_id,
                 FastStoreElig {
@@ -564,7 +705,7 @@ fn claim_store(
     }
 }
 
-fn scan_expr(expr: &Expr, sink: &mut LaneSink) {
+fn scan_expr(expr: &Expr, sink: &mut LaneSink, frames: &[LaneFrame], cond: u32) {
     match expr {
         Expr::Function { params, body, .. } => {
             let saved_depth = sink.loop_depth;
@@ -575,32 +716,63 @@ fn scan_expr(expr: &Expr, sink: &mut LaneSink) {
             for p in params {
                 env.declare(p, None);
             }
-            scan_stmts(body, &mut fresh, &mut env, sink);
+            scan_stmts(body, &mut fresh, &mut env, sink, cond);
             sink.loop_depth = saved_depth;
             sink.active_loops = saved_loops;
         }
         Expr::TableCtor { entries, .. } => {
             for (k, v) in entries {
                 if let CtorKey::Expr(ke) = k {
-                    scan_expr(ke, sink);
+                    scan_expr(ke, sink, frames, cond);
                 }
-                scan_expr(v, sink);
+                scan_expr(v, sink, frames, cond);
             }
         }
         Expr::Index { obj, key, .. } => {
-            scan_expr(obj, sink);
-            scan_expr(key, sink);
+            // Card 29: a read of a claimed base inside the loop
+            // consults the written extent the loop's own stores are
+            // extending — the exit seal would leave it stale. Reads
+            // kill the claim's seal; the stores keep their arms.
+            if let Some(base) = get_base_identifier(obj) {
+                for frame in frames.iter() {
+                    if frame.pre_header.contains(base) || frame.nested.contains(base) {
+                        sink.seal_kills.insert((frame.loop_id, base.clone()));
+                    }
+                }
+            }
+            scan_expr(obj, sink, frames, cond);
+            scan_expr(key, sink, frames, cond);
+        }
+        Expr::Field { obj, .. } => {
+            if let Some(base) = get_base_identifier(obj) {
+                for frame in frames.iter() {
+                    if frame.pre_header.contains(base) || frame.nested.contains(base) {
+                        sink.seal_kills.insert((frame.loop_id, base.clone()));
+                    }
+                }
+            }
+            scan_expr(obj, sink, frames, cond);
+        }
+        Expr::UnaryOp { op, expr, .. } => {
+            if matches!(op, UnOp::Len)
+                && let Some(base) = get_base_identifier(expr)
+            {
+                for frame in frames.iter() {
+                    if frame.pre_header.contains(base) || frame.nested.contains(base) {
+                        sink.seal_kills.insert((frame.loop_id, base.clone()));
+                    }
+                }
+            }
+            scan_expr(expr, sink, frames, cond);
         }
         Expr::BinaryOp { left, right, .. } => {
-            scan_expr(left, sink);
-            scan_expr(right, sink);
+            scan_expr(left, sink, frames, cond);
+            scan_expr(right, sink, frames, cond);
         }
-        Expr::UnaryOp { expr, .. } => scan_expr(expr, sink),
-        Expr::Field { obj, .. } => scan_expr(obj, sink),
         Expr::Call { callee, args, .. } => {
-            scan_expr(callee, sink);
+            scan_expr(callee, sink, frames, cond);
             for a in args {
-                scan_expr(a, sink);
+                scan_expr(a, sink, frames, cond);
             }
         }
         Expr::Integer { .. }

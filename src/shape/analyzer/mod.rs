@@ -338,6 +338,7 @@ struct LayoutFactsState {
     name_dense: BTreeMap<(String, usize), bool>,
     fast_stores: BTreeMap<NodeId, super::facts::FastStoreElig>,
     reserve_plans: BTreeMap<NodeId, super::facts::ReservePlan>,
+    seal_plans: BTreeMap<NodeId, BTreeMap<String, super::facts::SealPlan>>,
     fill_proofs: BTreeMap<String, super::facts::FillProof>,
     verdicts: Vec<LayoutVerdict>,
 }
@@ -664,6 +665,7 @@ pub fn analyze(ctx: &AnalysisContext<'_>, walk_pins: bool, surface: &Surface) ->
             fast_stores: BTreeMap::new(),
             fill_proofs: BTreeMap::new(),
             reserve_plans: BTreeMap::new(),
+            seal_plans: BTreeMap::new(),
             verdicts: vec![LayoutVerdict::Growing; n],
         },
         ctor_lines: ctx.ctor_lines.clone(),
@@ -1160,6 +1162,7 @@ impl Recorded {
             move_poisons: self.own.move_poisons,
             fast_stores: self.layout.fast_stores,
             reserve_plans: self.layout.reserve_plans,
+            seal_plans: self.layout.seal_plans,
             fill_proofs: std::mem::take(&mut self.layout.fill_proofs),
             site_names: self.chk.site_names,
             stored_ctor_parents: self.own.stored_ctor_parents,

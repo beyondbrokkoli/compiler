@@ -1,7 +1,7 @@
 use crate::abi::{ALM_TABLE_LEN_OFFSET, ALM_TABLE_MODE_OFFSET};
 use crate::backend::decls::{SymId, Used};
 use crate::ir::{
-    AnyReg, BlockId, CellGet, Int, MoveRegs, Ptr, Reg, Repr, StoreAttrs, StoreFace, TableKey,
+    AnyReg, BlockId, Bool, CellGet, Int, MoveRegs, Ptr, Reg, Repr, StoreAttrs, StoreFace, TableKey,
     TypedReg,
 };
 use crate::shape::LayoutVerdict;
@@ -195,6 +195,7 @@ pub(super) fn emit_cell_set_fast(
     attrs: &StoreAttrs,
     layout: &LayoutVerdict,
     cont: BlockId,
+    maintenance: bool,
     allocas: &mut String,
     code: &mut String,
     seam: usize,
@@ -211,6 +212,7 @@ pub(super) fn emit_cell_set_fast(
                 row_symbol,
                 layout,
                 cont,
+                maintenance,
                 allocas,
                 code,
                 seam,
@@ -397,6 +399,7 @@ pub(super) fn emit_table_set_fast<E: Repr>(
     row_symbol: bool,
     layout: &LayoutVerdict,
     cont: BlockId,
+    maintenance: bool,
     allocas: &mut String,
     code: &mut String,
     seam: usize,
@@ -435,7 +438,7 @@ pub(super) fn emit_table_set_fast<E: Repr>(
                    {dense_store}\
                    br label %b{cont}\n",
                 val_cast = val_cast,
-                dense_store = inline_dense_store(f, table, index, ety, &val_use),
+                dense_store = inline_dense_store(f, table, index, ety, &val_use, maintenance),
                 cont = cont
             ));
         }
@@ -463,7 +466,7 @@ pub(super) fn emit_table_set_fast<E: Repr>(
                    {checked}\
                    br label %b{cont}\n",
                 val_cast = val_cast,
-                dense_store = inline_dense_store(f, table, index, ety, &val_use),
+                dense_store = inline_dense_store(f, table, index, ety, &val_use, maintenance),
                 checked = checked_store::<E>(f, table, index, &val_use, ety, row_symbol, decls),
                 mode = ALM_TABLE_MODE_OFFSET,
                 f = f,
@@ -480,40 +483,83 @@ pub(super) fn emit_table_set_fast<E: Repr>(
 // — and this arm bypasses set_core (the whole point of the envelope
 // fast path), so the max-bump rides here: without it a proven fill
 // loop would leave span_len trailing its own writes and the reads
-// would call just-written cells ABSENT. Zero corpus cost measured: the
-// corpus has no fast-store sites (the Card 22 Q10 census), so no
-// locked .ll contains this arm — the IR growth is real but
-// unexercised, exactly the branch D2 §5's bridge note anticipated.
+// would call just-written cells ABSENT.
+//
+// Card 29: when the store's (loop, base) claim is sealed, the
+// maintenance leaves the arm — the loop's exit stamps the extent once
+// (TableSpanSeal) — and the arm returns to the bare three-line dense
+// store. The in-arm RMW chain on the len field is a loop-carried
+// memory dependence; its presence defeated the fill loops'
+// auto-vectorization (the gauntlet: 1.94 s → 9.19 s), its absence
+// restores it. The unsealed shapes keep the maintenance.
 fn inline_dense_store(
     f: usize,
     table: &Reg<Ptr>,
     index: &Reg<Int>,
     ety: &str,
     val_use: &str,
+    maintenance: bool,
 ) -> String {
     // The lines emit at column 0 — the shape the pre-split arm had
     // (the string-continuation escapes ate the indentation, so
     // attach_dbg never decorated this arm and the locks carry it
     // bare). Keeping the shape makes a lock diff purely additive: the
-    // four original lines stay byte-identical, only the five
-    // maintenance lines join them.
-    format!(
+    // three original lines stay byte-identical, the maintenance lines
+    // join them only when the claim is unsealed.
+    let bare = format!(
         "%ts{f}.d = load ptr, ptr %v{table}, !alias.scope !0\n\
 %ts{f}.s = getelementptr inbounds {ety}, ptr %ts{f}.d, i64 %v{index}\n\
-store {ety} {val_use}, ptr %ts{f}.s, !noalias !0\n\
+store {ety} {val_use}, ptr %ts{f}.s, !noalias !0\n",
+        f = f,
+        table = table.id,
+        index = index.id,
+        ety = ety,
+        val_use = val_use,
+    );
+    if !maintenance {
+        return bare;
+    }
+    format!(
+        "{bare}\
 %ts{f}.lp = getelementptr inbounds i8, ptr %v{table}, i64 {len_off}\n\
 %ts{f}.l = load i64, ptr %ts{f}.lp, !alias.scope !0\n\
 %ts{f}.cnd = add i64 %v{index}, 1\n\
 %ts{f}.g = icmp sgt i64 %ts{f}.cnd, %ts{f}.l\n\
 %ts{f}.n = select i1 %ts{f}.g, i64 %ts{f}.cnd, i64 %ts{f}.l\n\
 store i64 %ts{f}.n, ptr %ts{f}.lp, !noalias !0\n",
+        bare = bare,
         f = f,
         table = table.id,
         index = index.id,
-        ety = ety,
-        val_use = val_use,
         len_off = ALM_TABLE_LEN_OFFSET,
     )
+}
+
+// Card 29: the loop-exit written-extent seal's lowering — len = the
+// max of the current len and the loop's derivable final extent, taken
+// only when the loop ran at least one iteration. Column 0, like the
+// arm: attach_dbg-bare, the locks carry it undecorated.
+pub(super) fn emit_table_span_seal(
+    table: &Reg<Ptr>,
+    extent: &Reg<Int>,
+    entered: &Reg<Bool>,
+    seam: usize,
+    code: &mut String,
+) {
+    let f = seam;
+    code.push_str(&format!(
+        "%ts{f}.xp = getelementptr inbounds i8, ptr %v{table}, i64 {len_off}\n\
+%ts{f}.xl = load i64, ptr %ts{f}.xp, !alias.scope !0\n\
+%ts{f}.xe = select i1 %v{entered}, i64 %v{extent}, i64 %ts{f}.xl\n\
+%ts{f}.xg = icmp sgt i64 %ts{f}.xe, %ts{f}.xl\n\
+%ts{f}.xn = select i1 %ts{f}.xg, i64 %ts{f}.xe, i64 %ts{f}.xl\n\
+store i64 %ts{f}.xn, ptr %ts{f}.xp, !noalias !0\n",
+        f = f,
+        table = table.id,
+        entered = entered.id,
+        extent = extent.id,
+        len_off = ALM_TABLE_LEN_OFFSET,
+    ));
 }
 
 #[allow(clippy::too_many_arguments)]

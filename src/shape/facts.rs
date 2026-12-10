@@ -96,6 +96,22 @@ pub struct FastStoreElig {
     pub row_reserve: bool,
 }
 
+// Card 29: the loop-exit written-extent seal. For a claimed fill
+// (loop, base) whose stores are unconditional, never offset by a read
+// of the base inside the loop, and driven by a guard that increments
+// by one uniform constant, the loop's final written extent is
+// statically derivable — the per-store span_len maintenance in the
+// fast arm is replaced by ONE seal at the loop's exit block: extent =
+// guard_final + (k + 1 - step), taken only when the loop ran at least
+// one iteration (the entry < bound test), max'd against the existing
+// len. k is the store index's offset from the guard, step the guard's
+// increment. Every other claimed store keeps the in-arm maintenance.
+#[derive(Clone, Debug)]
+pub struct SealPlan {
+    pub k: i64,
+    pub step: i64,
+}
+
 #[derive(Clone, Debug)]
 pub struct ReservePlan {
     pub pre_header: Vec<String>,
@@ -234,6 +250,7 @@ pub struct ShapeFacts {
     pub move_poisons: BTreeMap<NodeId, BTreeSet<String>>,
     pub fast_stores: BTreeMap<NodeId, FastStoreElig>,
     pub reserve_plans: BTreeMap<NodeId, ReservePlan>,
+    pub seal_plans: BTreeMap<NodeId, BTreeMap<String, SealPlan>>,
     pub fill_proofs: BTreeMap<String, FillProof>,
     pub site_names: BTreeMap<usize, String>,
     pub stored_ctor_parents: BTreeSet<usize>,

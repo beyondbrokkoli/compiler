@@ -332,6 +332,7 @@ pub fn table_set_fast(
     attrs: StoreAttrs,
     layout: LayoutVerdict,
     cont: BlockId,
+    maintenance: bool,
 ) -> Instruction {
     Instruction(Instr::TableSetFast {
         table,
@@ -340,6 +341,16 @@ pub fn table_set_fast(
         attrs,
         layout,
         cont,
+        maintenance,
+    })
+}
+
+// Card 29: the loop-exit written-extent seal (see Instr::TableSpanSeal).
+pub fn table_span_seal(table: Reg<Ptr>, extent: Reg<Int>, entered: Reg<Bool>) -> Instruction {
+    Instruction(Instr::TableSpanSeal {
+        table,
+        extent,
+        entered,
     })
 }
 

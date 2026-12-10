@@ -449,6 +449,7 @@ fn write_instr(
             attrs,
             layout,
             cont,
+            maintenance,
         } => {
             let layout = match layout {
                 LayoutVerdict::Dense => "dense",
@@ -458,8 +459,22 @@ fn write_instr(
                      witness — the growing split's labels are unpinned"
                 ),
             };
-            let tail = format!(" layout {layout} cont b{cont}");
+            let tail = format!(
+                " layout {layout} cont b{cont} extent {}",
+                if *maintenance { "maintained" } else { "sealed" }
+            );
             write_store_row(out, "-fast", table.id, key.id, value, attrs, &tail);
+        }
+        Instr::TableSpanSeal {
+            table,
+            extent,
+            entered,
+        } => {
+            let _ = writeln!(
+                out,
+                "  table-span-seal %v{}, extent %v{}, entered %v{}",
+                table.id, extent.id, entered.id
+            );
         }
         Instr::TableReserve { table, bound } => {
             let _ = writeln!(out, "  table-reserve %v{}, %v{}", table.id, bound.id);

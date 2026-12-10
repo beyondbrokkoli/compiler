@@ -143,6 +143,14 @@ pub enum Instr {
         attrs: StoreAttrs,
         layout: LayoutVerdict,
         cont: BlockId,
+        // Card 29: false when the store's (loop, base) claim is
+        // sealed — the loop's exit carries the written-extent stamp
+        // once, and this arm stays the bare three-line dense store
+        // the vectorizer can fold into a vector loop. True keeps the
+        // in-arm span_len maintenance (the unsealed shapes: a store
+        // under control flow, a base read inside its own fill loop,
+        // the row_reserve route, a non-uniform guard step).
+        maintenance: bool,
     },
     TableSet {
         table: Reg<Ptr>,
@@ -150,6 +158,19 @@ pub enum Instr {
         value: TypedReg,
         attrs: StoreAttrs,
         keeps: Vec<Reg<Ptr>>,
+    },
+    // Card 29: the loop-exit written-extent seal. One emission per
+    // sealed (loop, base) claim, at the loop's exit block: len = the
+    // max of the current len and the loop's derivable final extent,
+    // taken only when the loop ran at least one iteration (`entered`
+    // — the entry < bound test; a loop that never ran leaves len
+    // untouched). Replaces the per-store span_len maintenance for the
+    // claim's stores — the shape whose in-arm RMW chain defeated the
+    // fill loops' auto-vectorization.
+    TableSpanSeal {
+        table: Reg<Ptr>,
+        extent: Reg<Int>,
+        entered: Reg<Bool>,
     },
     TableFree {
         table: Reg<Ptr>,

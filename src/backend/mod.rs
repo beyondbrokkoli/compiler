@@ -15,7 +15,7 @@ use seams::{assert_labels_closed, plan_seams};
 use std::collections::HashMap;
 use table::{
     emit_cell_get, emit_cell_get_trap, emit_cell_get_trap_store, emit_cell_set, emit_cell_set_fast,
-    emit_move,
+    emit_move, emit_table_span_seal,
 };
 
 pub fn generate_llvm_ir(program: &IrProgram) -> Result<String, Vec<Diagnostic>> {
@@ -317,6 +317,7 @@ pub fn generate_llvm_ir(program: &IrProgram) -> Result<String, Vec<Diagnostic>> 
                     attrs,
                     layout,
                     cont,
+                    maintenance,
                 } => emit_cell_set_fast(
                     table,
                     key,
@@ -324,11 +325,23 @@ pub fn generate_llvm_ir(program: &IrProgram) -> Result<String, Vec<Diagnostic>> 
                     attrs,
                     layout,
                     *cont,
+                    *maintenance,
                     &mut allocas,
                     &mut code,
                     seam_plan.number(block.id, ii),
                     &mut needs_hdr_md,
                     &mut decls,
+                ),
+                Instr::TableSpanSeal {
+                    table,
+                    extent,
+                    entered,
+                } => emit_table_span_seal(
+                    table,
+                    extent,
+                    entered,
+                    seam_plan.number(block.id, ii),
+                    &mut code,
                 ),
                 Instr::TableSet {
                     table,

@@ -334,12 +334,19 @@ impl IrLowerer<'_> {
         value: AnyReg,
         elem: &Ty,
         layout: LayoutVerdict,
+        maintenance: bool,
     ) -> Result<(), LowerError> {
         let value = store_value(value, elem);
         let attrs = StoreAttrs::of(&value);
         let cont = self.new_block();
         self.emit(mint::table_set_fast(
-            table, index, value, attrs, layout, cont,
+            table,
+            index,
+            value,
+            attrs,
+            layout,
+            cont,
+            maintenance,
         ));
         self.terminate(Terminator::Jump(cont));
         self.current_block = cont;
@@ -374,6 +381,10 @@ pub(super) enum FastProof {
         loop_id: NodeId,
         row_reserve: bool,
         key: KeyShape,
+        // Card 29: the claim's loop carries an exit seal — the arm
+        // skips the in-store span_len maintenance and the loop's exit
+        // stamps the written extent once.
+        sealed: bool,
     },
 }
 
@@ -416,10 +427,19 @@ pub(super) fn choose_store_lane(facts: &ShapeFacts, stmt: NodeId, target: LenPol
             }
             match elig.key {
                 KeyShape::Guard | KeyShape::GuardOffset(_) => {
+                    // Card 29: the seal rides the (loop, base) claim —
+                    // the row_reserve route keeps its in-arm
+                    // maintenance (its rows are born per iteration).
+                    let sealed = !elig.row_reserve
+                        && facts
+                            .seal_plans
+                            .get(&elig.loop_id)
+                            .is_some_and(|seals| seals.contains_key(&elig.table));
                     StoreLane::Fast(FastProof::ReserveEnvelope {
                         loop_id: elig.loop_id,
                         row_reserve: elig.row_reserve,
                         key: elig.key,
+                        sealed,
                     })
                 }
             }
