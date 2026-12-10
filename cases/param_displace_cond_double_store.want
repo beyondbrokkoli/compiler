@@ -14,14 +14,24 @@
 # second) needs execution-order facts in the planner — deferred to the
 # lead.
 #
-# The Luas fail the source at the SECOND gate: the first store
-# replaced the row, so t[k][3] and t[k][4] read past its end and Lua
-# errors comparing nil < nil, while alm's zero-render law answers 0
-# and the gate goes false (the second arm skips). The divergence is
-# declared oracle: lua-fails; alm's own verdict is the exit fatal from
-# the first store's displacement — nobody's print is compared.
+# AUDITED by Card 28 (D2-rulings.md §4, sub-decision B — not blindly
+# re-pinned): the replacement rows grew to five elements so both gated
+# guards read WRITTEN slots and both stores fire. The pre-split shape
+# rode the amortized tail — the second guard read t[0][3] and t[0][4]
+# of {0, 7} as present-zero, the comparison proceeded to a false skip,
+# and the Luas died comparing nil < nil at the same gate (oracle:
+# lua-fails). Under the split the tail answers ABSENT, so the unaudited
+# guard would trap (`attempt to perform arithmetic on a nil value`)
+# before the comparison — re-deriving the .want to that trap would
+# silently lose the orphan-displace coverage; the enlarged rows keep
+# it instead. The Luas run the enlarged program clean: r still names
+# the original row (they manage no memory), so both print 0. alm's
+# verdict is the exit fatal from the first store's displacement — the
+# released-row fatal graded by the exe pin alone, the
+# param_displace_cond_dyn_key shape (a fatal yields its own verdict;
+# pair: agree holds on the Lua side).
 alm: accept
 exe: fatal /alm fatal: store through a released row — its housing was already overwritten/
-oracle: lua-fails
-lua54: fails /attempt to compare two nil values/
-luajit: fails /attempt to compare two nil values/
+pair: agree
+lua54: out /0/
+luajit: out /0/

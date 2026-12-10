@@ -1,34 +1,42 @@
 -- nil_minimal_in_span_hole — the in-span hole, pinned (Card 23; Q4's
--- named law; pack-d1.md §5.3's receipt).
+-- named law; pack-d1.md §5.3's receipt) — RE-DERIVED by Card 28
+-- (D2-rulings.md, the cap/span_len split): `len` is the written dense
+-- extent (span_len) and `cap` the allocated capacity, so the amortized
+-- growth tail DIED — the ctor {7, 11} still rounds its cap to 8 slots,
+-- but span_len stays 2 and the reads past it answer ABSENT.
 --
--- The amortized growth tail (and the reserve hole) are unwritten dense
--- span slots: a dynamic read landing inside one answers PRESENT and
--- loads the zeroed cell — A1 F2 (a never-written cell and a written
--- zero are bit-identical), a dialect law NO surface closes
--- (in-span-hole, the catalog's no-closes entry). The ctor {7, 11}
--- amortizes its span to 8 slots, so keys 2..7 ride the tail; j is
--- driven to 4. The faces, one per printed line:
+-- The faces, one per printed line (the Luas' 1-based reading of the
+-- same text agrees with every line now):
 --   print(t[4])     — the const key PROVES absent (13d): nil on the
 --                     default, 0 under --nil=zero; the Luas say nil.
---   print(t[j])     — the SAME slot, dynamic key: the span predicate
---                     answers PRESENT and the zeroed cell loads — 0 on
---                     EVERY alm surface (the hole); the Luas say nil.
---   t[j] == 0       — the eq-scalar face: the present path loads the
---                     zero and 0 == 0 answers true (the Luas: false).
---   t[j] == t[j]    — the two-probe face: both present, 0 == 0's true —
---                     agreeing with the Luas' nil == nil by parity.
+--   print(t[j])     — the SAME slot, dynamic key: the read misses the
+--                     written extent and the absent path renders nil
+--                     (was: the span predicate answered PRESENT and
+--                     the zeroed cell loaded — 0 on every alm surface,
+--                     the hole). The Luas say nil; alm agrees now.
+--   t[j] == 0       — the eq-scalar face: the absent path bakes
+--                     nil == 0's false — the Luas' own answer (was:
+--                     the present path loaded the zero, 0 == 0's true).
+--   t[j] == t[j]    — the two-probe face: both absent, nil == nil's
+--                     true — agreeing with the Luas by the reduction's
+--                     own law now (was: both present, 0 == 0's true,
+--                     agreement by tail parity).
 --   print(t[100])   — the out-of-span control: proven absent on the
 --                     default (nil), zero-rendered under --nil=zero.
---   print(b[k])     — the Table<Bool> tail face: the zeroed byte is
---                     the zero type of Boolean, false — the Luas say
---                     nil. The same hole, one element kind over.
--- On --nil=zero the first and fifth lines fall under the re-homed
--- zero-render-absent law while the hole lines fall under in-span-hole;
--- the anchored full-shape pin locks all six lines against drift under
--- the single in-span-hole pardon this case carries (the lead's grant).
+--   print(b[k])     — the Table<Bool> tail face: the read misses and
+--                     the absent path renders nil (was: the zeroed
+--                     byte, false). The Luas say nil; alm agrees now.
+-- What remains of the hole is the INTERIOR dense gap (t[0] = 1;
+-- t[5] = 2 leaves keys 1..4) — the `in-span-hole` law's narrowed
+-- territory, idle in this corpus: no case exhibits one under the
+-- narrowed predicate. On --nil=zero the absent faces render zero
+-- (lines 1, 2, 5) and false (line 6) under the zero-render-absent law
+-- — the anchored full-shape pin locks all six lines against drift
+-- under the single pardon this case carries (the lead's grant, moved
+-- from in-span-hole at Card 28).
 -- The base-1 twin is byte-identical (measured): t[4] shifts to t[5]
 -- and maps to the same internal slot, the loop constant never moves,
--- and the tail answer is slot-independent — shift: on is the clean
+-- and the absent answer is slot-independent — shift: on is the clean
 -- shape; a --@ base-exact marker would split the const and dynamic
 -- faces onto different internal slots.
 local t = {7, 11}

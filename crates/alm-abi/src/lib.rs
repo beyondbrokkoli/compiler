@@ -255,7 +255,16 @@ pub fn classify_word(w: &[u8]) -> AnyWord {
     AnyWord::Str
 }
 
-pub const ALM_TABLE_SIZE: usize = 56;
+// Card 28 (D2-rulings.md): the header grew 56 → 64 for `cap` — the
+// allocated capacity in elements, amortized by `span_grow` via
+// max(want, cap*2, 8). `len` is the written dense extent (span_len):
+// the read predicates bound on it, `set_core` maintains it, and
+// `alm_tbl_reserve` bumps cap only — the growth tail and the reserve
+// hole answer ABSENT. Measured: a 56-byte request occupies a 64-byte
+// glibc chunk, a 64-byte request an 80-byte one (+16 per table, one
+// cache line); 3b (cap_log2 in the 36..40 padding) was pre-verified
+// feasible and declined on encoding complexity (D2 §2).
+pub const ALM_TABLE_SIZE: usize = 64;
 pub const ALM_TABLE_DATA_OFFSET: usize = 0;
 pub const ALM_TABLE_LEN_OFFSET: usize = 8;
 pub const ALM_TABLE_RESERVE_OFFSET: usize = 16;
@@ -267,6 +276,7 @@ pub const ALM_TABLE_LEN_POLICY_OFFSET: usize = 35;
 pub const ALM_TABLE_DETACHED_OFFSET: usize = 36;
 pub const ALM_TABLE_SPARSE_MAP_OFFSET: usize = 40;
 pub const ALM_TABLE_BORDER_OFFSET: usize = 48;
+pub const ALM_TABLE_CAP_OFFSET: usize = 56;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -282,13 +292,14 @@ pub struct RawAlmTable {
     pub detached: u8,
     pub sparse_map: *mut HashMap<i64, u64>,
     pub border: i64,
+    pub cap: i64,
 }
 
 const _: () = {
     use std::mem::{offset_of, size_of};
     assert!(
         size_of::<RawAlmTable>() == ALM_TABLE_SIZE,
-        "AlmTable must stay the 56-byte ABI"
+        "AlmTable must stay the 64-byte ABI"
     );
 
     macro_rules! assert_abi_offsets {
@@ -309,6 +320,7 @@ const _: () = {
         detached == ALM_TABLE_DETACHED_OFFSET,
         sparse_map == ALM_TABLE_SPARSE_MAP_OFFSET,
         border == ALM_TABLE_BORDER_OFFSET,
+        cap == ALM_TABLE_CAP_OFFSET,
     }
 };
 

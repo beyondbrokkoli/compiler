@@ -14,13 +14,17 @@
 -- grading (criterion 6's machinery, doing its job on its first new
 -- shape). The control t[0] + 1 rides every lane unchanged — a present
 -- cell never traps. THE TRAP'S UNIVERSE, documented: the predicate is
--- the design's own `(slot as u64) < (len as u64)` against the physical
--- span — in-span zeros (the amortized growth tail, the reserve hole)
--- stay silent, because a never-written cell and a cell written zero
--- are bit-identical (A1 F2) and a presence bit is D5's declined
--- territory; the border is the contiguous-prefix law, not a presence
--- bound (a non-contiguous store never extends it — a border trap would
--- falsely fire on t[5] after t[0] = 1; t[5] = 2). Sparse-mode tables
+-- the written dense extent (span_len — Card 28's cap/span_len split,
+-- D2-rulings.md: `len` is the written extent, `cap` the capacity), so
+-- the amortized growth tail and the reserve hole LEFT the silent class
+-- with that card — a read past the written extent dies HERE exactly
+-- like an out-of-span read. What stays silent: the INTERIOR dense gap
+-- (t[0] = 1; t[5] = 2 leaves keys 1..4 — a never-written cell and a
+-- cell written zero are bit-identical (A1 F2) and a presence bit is
+-- D5's declined territory; the border is the contiguous-prefix law,
+-- not a presence bound (a non-contiguous store never extends it — a
+-- border trap would falsely fire on t[5] after t[0] = 1; t[5] = 2).
+-- Sparse-mode tables
 -- are exact (a map miss IS absence); the dense blind spot is bounded
 -- by the amortized span. Equality stays out of the trap row (the
 -- nil-probe row, split-presence). Tier 3b-iv landed the unary face

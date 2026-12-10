@@ -34,43 +34,47 @@ fn abort_alloc(bytes: usize) -> ! {
 // reasoned. ALM_DBG-gated (the Card 27 visibility lane), zero behavior
 // change when the env is off; grow_vm and graduate are reached only
 // from here, so these four sites are the growth universe.
+// Card 28 (D2-rulings.md): span_grow owns `cap` — the allocated
+// capacity in elements, amortized max(want, cap*2, 8) — and no longer
+// touches `len` (the written dense extent, set_core's to maintain).
+// The lines report cap.
 pub(crate) unsafe fn span_grow(tbl: &mut AlmTable, want: i64) {
-    if want < 0 || want <= tbl.len {
+    if want < 0 || want <= tbl.cap {
         return;
     }
-    let new_len = want.max(tbl.len.wrapping_mul(2)).max(8);
-    let new_bytes = bytes_of(new_len, tbl.esize).unwrap_or_else(|| abort_alloc(usize::MAX));
+    let new_cap = want.max(tbl.cap.wrapping_mul(2)).max(8);
+    let new_bytes = bytes_of(new_cap, tbl.esize).unwrap_or_else(|| abort_alloc(usize::MAX));
     if tbl.reserve != 0 {
         alm_dbgln!(
-            "[grow] tbl {tbl:p} grow_vm want {want} len {} new {new_len}",
-            tbl.len
+            "[grow] tbl {tbl:p} grow_vm want {want} cap {} new {new_cap}",
+            tbl.cap
         );
         unsafe { grow_vm(tbl, new_bytes) };
-        tbl.len = new_len;
+        tbl.cap = new_cap;
         return;
     }
     if new_bytes >= GRADUATE_AT && vm_enabled() {
         alm_dbgln!(
-            "[grow] tbl {tbl:p} graduate want {want} len {} new {new_len}",
-            tbl.len
+            "[grow] tbl {tbl:p} graduate want {want} cap {} new {new_cap}",
+            tbl.cap
         );
         unsafe { graduate(tbl, new_bytes) };
-        tbl.len = new_len;
+        tbl.cap = new_cap;
         return;
     }
-    let new = elem_layout(new_len, tbl.esize);
+    let new = elem_layout(new_cap, tbl.esize);
     let buf = if tbl.data.is_null() {
         alm_dbgln!(
-            "[grow] tbl {tbl:p} alloc_zeroed want {want} len {} new {new_len}",
-            tbl.len
+            "[grow] tbl {tbl:p} alloc_zeroed want {want} cap {} new {new_cap}",
+            tbl.cap
         );
         unsafe { alloc_zeroed(new) }
     } else {
         alm_dbgln!(
-            "[grow] tbl {tbl:p} realloc want {want} len {} new {new_len}",
-            tbl.len
+            "[grow] tbl {tbl:p} realloc want {want} cap {} new {new_cap}",
+            tbl.cap
         );
-        let old = elem_layout(tbl.len, tbl.esize);
+        let old = elem_layout(tbl.cap, tbl.esize);
         let grown = unsafe { realloc(tbl.data.cast(), old, new.size()) };
 
         if grown.is_null() {
@@ -79,13 +83,13 @@ pub(crate) unsafe fn span_grow(tbl: &mut AlmTable, want: i64) {
 
         unsafe {
             grown
-                .byte_offset((tbl.len * tbl.esize as i64) as isize)
-                .write_bytes(0, (new_len - tbl.len) as usize * tbl.esize);
+                .byte_offset((tbl.cap * tbl.esize as i64) as isize)
+                .write_bytes(0, (new_cap - tbl.cap) as usize * tbl.esize);
         }
         grown
     };
     tbl.data = buf;
-    tbl.len = new_len;
+    tbl.cap = new_cap;
 }
 
 const GRADUATE_AT: usize = 1 << 20;
@@ -154,9 +158,9 @@ unsafe fn graduate(tbl: &mut AlmTable, new_bytes: usize) {
             ptr::copy_nonoverlapping(
                 tbl.data,
                 vm.cast::<u8>(),
-                elem_layout(tbl.len, tbl.esize).size(),
+                elem_layout(tbl.cap, tbl.esize).size(),
             );
-            dealloc(tbl.data, elem_layout(tbl.len, tbl.esize));
+            dealloc(tbl.data, elem_layout(tbl.cap, tbl.esize));
         }
     }
     tbl.data = vm.cast::<u8>();
@@ -229,8 +233,12 @@ unsafe fn validate_header_before_free(t: *mut AlmTable, prev_allocs: usize) {
 
     let valid_elem_kind = raw.elem_kind <= ALM_ELEM_UNDECIDED;
     let valid_len = bytes_of(raw.len, raw.esize).is_some();
-    let valid_span = (raw.len == 0 && raw.data.is_null())
-        || (raw.len > 0 && !raw.data.is_null())
+    // Card 28: `len` is the written extent (span_len) and `cap` the
+    // allocated capacity — a reserved-but-unwritten table is sane with
+    // data live, cap > 0 and len == 0, and the written extent never
+    // exceeds the capacity on the dense path.
+    let valid_span = (raw.cap == 0 && raw.data.is_null() && raw.len == 0)
+        || (raw.cap > 0 && !raw.data.is_null() && raw.len <= raw.cap)
         || raw.mode == 1;
 
     if prev_allocs == 0
@@ -250,7 +258,8 @@ unsafe fn validate_header_before_free(t: *mut AlmTable, prev_allocs: usize) {
              @33 contains_tables = {}\n  \
              @34 elem_kind       = {}\n  \
              @40 sparse_map      = {:p}\n  \
-             @48 border          = {}",
+             @48 border          = {}\n  \
+             @56 cap             = {}",
             t,
             prev_allocs,
             raw.data,
@@ -265,6 +274,7 @@ unsafe fn validate_header_before_free(t: *mut AlmTable, prev_allocs: usize) {
             raw.elem_kind,
             raw.sparse_map,
             raw.border,
+            raw.cap,
         );
     }
 }
@@ -284,7 +294,7 @@ pub(crate) unsafe fn free_tbl(t: *mut AlmTable, keeps: &[*mut AlmTable]) {
     if tbl.contains_tables != 0 {
         if tbl.mode == TableMode::Dense && !tbl.data.is_null() {
             let lanes =
-                unsafe { std::slice::from_raw_parts(tbl.data.cast::<u64>(), tbl.len as usize) };
+                unsafe { std::slice::from_raw_parts(tbl.data.cast::<u64>(), tbl.cap as usize) };
             for &lane in lanes {
                 unsafe { reclaim_lane(lane, keeps) };
             }
@@ -304,7 +314,7 @@ pub(crate) unsafe fn free_tbl(t: *mut AlmTable, keeps: &[*mut AlmTable]) {
         if tbl.reserve != 0 {
             unsafe { munmap(tbl.data.cast(), tbl.reserve) };
         } else {
-            unsafe { dealloc(tbl.data, elem_layout(tbl.len, esize)) };
+            unsafe { dealloc(tbl.data, elem_layout(tbl.cap, esize)) };
         }
     }
 
@@ -315,7 +325,7 @@ pub(crate) unsafe fn free_tbl(t: *mut AlmTable, keeps: &[*mut AlmTable]) {
 
     // S12 · the net's quarantine (D4 ruled: unbounded, under the
     // oracle's own switch). The header is poisoned above (esize =
-    // FREE_POISON_ESIZE), but the Box drop at scope end hands its 56
+    // FREE_POISON_ESIZE), but the Box drop at scope end hands its 64
     // bytes back to malloc, and the next table constructor revalidates
     // the chunk as its own header — a use of the released row then
     // reads or writes the *new* table silently (STATUS 5.3 F1: four
@@ -326,7 +336,9 @@ pub(crate) unsafe fn free_tbl(t: *mut AlmTable, keeps: &[*mut AlmTable]) {
     // before it touches anything else, and a use of a released row
     // dies on every shape in F1. ALLOC_COUNT was decremented before
     // validation, so the deliberate leak is invisible to the leak
-    // oracle. Cost: 64 bytes per freed table for the process life,
+    // oracle. Cost: 80 bytes per freed table for the process life
+    // (the 64-byte header in its 80-byte glibc chunk, measured at
+    // Card 28 — D2-rulings.md §2),
     // oracle mode only.
     //
     // The oracle's switch, measured: the operating leak oracle is

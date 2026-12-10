@@ -686,7 +686,9 @@ local CATALOG = {
     law = "rows index from 0; real Lua indexes tables from 1",
     closes = "--index-base=1" },
   { id = "zero-render-absent",
-    law = "under --nil=zero, a read proven absent renders 0, never nil",
+    law = "under --nil=zero, an absent read renders 0, never nil "
+      .. "(compile-proven, or a runtime miss — Card 28's split moved "
+      .. "the growth tail's and the reserve hole's faces here)",
     opens = "--nil=zero" },
   { id = "for-limit-exclusive",
     law = "the numeric for-limit excludes the limit; Lua runs it inclusive",
@@ -700,10 +702,14 @@ local CATALOG = {
       .. "numeric separation; the Luas cross the int/float line (NaN64 Ruling 2)",
   },
   { id = "in-span-hole",
-    law = "a dynamic read landing inside an unwritten dense span slot "
-      .. "(the amortized growth tail or the reserve hole) answers PRESENT "
-      .. "and loads the zeroed cell — A1 F2, a dialect law no surface "
-      .. "closes (D1-rulings.md Q4; pack-d1.md §5.3)",
+    law = "a dynamic read landing inside an unwritten INTERIOR dense "
+      .. "slot — below the written extent (t[0] = 1; t[5] = 2 leaves "
+      .. "keys 1..4) — answers PRESENT and loads the zeroed cell — A1 "
+      .. "F2, a dialect law no surface closes (D1-rulings.md Q4; "
+      .. "narrowed by Card 28's cap/span_len split, D2-rulings.md: "
+      .. "span_len is the written extent, so the growth tail and the "
+      .. "reserve hole answer ABSENT — nil on the default, the "
+      .. "zero-render law under --nil=zero)",
   },
 }
 

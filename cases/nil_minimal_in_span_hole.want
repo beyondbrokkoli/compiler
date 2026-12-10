@@ -1,22 +1,28 @@
-# Card 23 (Q4): the in-span hole — the growth tail and the reserve hole
-# answer PRESENT and load the zeroed cell on EVERY surface (A1 F2; the
-# catalog's no-closes dialect law). The default lane splits from the
-# Luas on the hole faces (lines 2, 3, 6) while agreeing on the
-# proven-absent faces (1, 5) — split: in-span-hole pardons the default
-# and the base-1 lane (whose shifted twin is byte-identical, measured).
-# The --nil=zero lane diverges on the proven-absent lines TOO, so it
-# carries its own split@nil=zero under the same law, anchored by its
-# start-anchored full-shape pin (the Card 22 Anchor Law's named
-# customer). Law-jurisdiction grant (the lead's): on --nil=zero, lines
-# 1 and 5 are zero-render-absent's jurisdiction and lines 2, 3, 6 the
-# hole's — the anchored full-shape pin locks all six lines against
-# drift under the single in-span-hole pardon this case carries.
+# Card 23 (Q4): the in-span hole — RE-DERIVED by Card 28 (D2-rulings.md,
+# the cap/span_len split): `len` is the written dense extent (span_len)
+# and `cap` the allocated capacity, so the growth tail ({7, 11}
+# amortizes cap to 8, span_len stays 2) and the reserve hole answer
+# ABSENT now — the six faces moved to `nil nil false true nil nil` and
+# the default lane AGREES with the Luas outright (the case's old
+# default split died with the tail; the in-span-hole law narrows to
+# interior dense gaps only and goes idle — no corpus case exhibits one
+# under the narrowed predicate). The --nil=zero lane still diverges on
+# the absent faces: lines 1, 2, 5 render 0 and line 6 renders false
+# where the Luas say nil — the zero-render law's jurisdiction now that
+# the hole's is gone (D2 §3: "the zero-render law under --nil=zero");
+# line 3's absent path bakes nil == 0's false and line 4's two-probe
+# both-absent bakes nil == nil's true, both agreeing with the Luas. The
+# anchored full-shape pin locks all six lines against drift under the
+# single zero-render-absent pardon this case carries (the Card 22
+# Anchor Law's named customer). The base-1 twin is byte-identical
+# (measured): t[4] shifts to t[5] and maps to the same internal slot,
+# the loop constant never moves, and the absent answer is
+# slot-independent — shift: on is the clean shape.
 alm: accept
-exe: out /^nil%s+0%s+true%s+true%s+nil%s+false/
-split: in-span-hole
+exe: out /^nil%s+nil%s+false%s+true%s+nil%s+nil/
 pair: agree
 lua54: out /^nil%s+nil%s+false%s+true%s+nil%s+nil/
 luajit: out /^nil%s+nil%s+false%s+true%s+nil%s+nil/
 exe@nil=zero: out /^0%s+0%s+true%s+true%s+0%s+false/
-split@nil=zero: in-span-hole
+split@nil=zero: zero-render-absent
 lanes: --index-base=1, --nil=zero

@@ -17,10 +17,12 @@
 -- 1-based reading), so the case declares oracle: lua-fails and the
 -- per-lane pins carry the grading (criterion 6's machinery). The
 -- trap's universe rides verbatim from Card 16 (nil_minimal_oob_trap):
--- the predicate is the design's own len formula against the physical
--- span — in-span zeros (the amortized growth tail, the reserve hole)
--- stay silent (A1 F2: a never-written cell and a cell written zero are
--- bit-identical); sparse-mode tables are exact. Only the negation's
+-- the predicate is the written dense extent (span_len — Card 28's
+-- cap/span_len split: the growth tail and the reserve hole left the
+-- silent class with that card, reads past the written extent trap) —
+-- what stays silent is the INTERIOR dense gap (A1 F2: a never-written
+-- cell and a cell written zero are bit-identical); sparse-mode tables
+-- are exact. Only the negation's
 -- DIRECT operand records: -f(t[j]) is a Call, not an Index — f(nil) is
 -- legal Lua that may return a number without arithmetic on its arg.
 -- Field (-t.k) stays out everywhere (the str lane's key-lane check

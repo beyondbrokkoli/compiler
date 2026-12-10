@@ -43,6 +43,7 @@ pub unsafe extern "C" fn alm_tbl_new(esize: usize, flags: u8) -> *mut AlmTable {
             std::ptr::null_mut()
         },
         border: 0,
+        cap: 0,
     }));
     hdr.expose_provenance();
     ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
@@ -153,13 +154,17 @@ pub unsafe extern "C" fn alm_tbl_len(t: *const AlmTable) -> i64 {
 // answer is has=false (0): the read zero-fills there
 // (null_table_reads_zero), so the probe answers absent — the honest
 // complement, documented, not a fatal. What stays outside the probe's
-// exactness — documented, not accidental, the trap's own residual: the
-// in-span never-written cell answers PRESENT (the amortized growth
-// tail, the reserve hole — F2 makes it invisible to any runtime
-// predicate; the border is the contiguous-prefix law, not a presence
-// bound, so a border probe would falsely answer absent for a written
-// t[5] after t[0] = 1). Sparse-mode tables are exact (a map miss IS
-// absence).
+// exactness — documented, not accidental, the trap's own residual: an
+// INTERIOR dense gap (a never-written slot below the written extent —
+// the `in-span-hole` law's narrowed territory) answers PRESENT (F2
+// makes it invisible to any runtime predicate; the border is the
+// contiguous-prefix law, not a presence bound, so a border probe would
+// falsely answer absent for a written t[5] after t[0] = 1). The growth
+// tail and the reserve hole answered PRESENT until Card 28's
+// cap/span_len split (D2-rulings.md): `len` is the written extent now
+// and `cap` the capacity, so reads past the written extent answer
+// ABSENT — the tail's silence is gone. Sparse-mode tables are exact (a
+// map miss IS absence).
 // RATIFIED (the lead's finalized sheet, T3B-rulings.md §3.E, Q14
 // CLOSED 12-09): the null-table answer stands as written — has=false,
 // no fatal — the exact complement of null_table_reads_zero!, one law
@@ -551,7 +556,7 @@ unsafe fn set_core<C: CellRepr>(
 
     if tbl.mode == TableMode::Sparse
         || index < 0
-        || index > tbl.len.saturating_add(SPARSE_THRESHOLD)
+        || index > tbl.cap.saturating_add(SPARSE_THRESHOLD)
     {
         if index >= 0 {
             stamp_border(tbl, index);
@@ -571,6 +576,15 @@ unsafe fn set_core<C: CellRepr>(
 
     stamp_border(tbl, index);
     unsafe { span_grow(tbl, index.wrapping_add(1)) };
+    // Card 28 (D2-rulings.md): `len` is the written dense extent
+    // (span_len) — maintained here at O(1) per store, one definition:
+    // the highest written dense index + 1. The growth tail (cap beyond
+    // span_len) and the reserve hole (reserve bumps cap only) answer
+    // ABSENT at the read predicates; interior dense gaps stay the
+    // `in-span-hole` law's territory.
+    if index.saturating_add(1) > tbl.len {
+        tbl.len = index.saturating_add(1);
+    }
     let ptr = unsafe { tbl.data.add(index as usize * C::ESIZE) };
     if ownership == CellOwnership::OwnedRow {
         let old = unsafe { C::load_span(ptr) };
@@ -647,7 +661,7 @@ unsafe fn mark_kept_descendants(tbl: *mut AlmTable, keeps: &[*mut AlmTable]) {
         }
     };
     if tbl.mode == TableMode::Dense && !tbl.data.is_null() {
-        let lanes = unsafe { std::slice::from_raw_parts(tbl.data.cast::<u64>(), tbl.len as usize) };
+        let lanes = unsafe { std::slice::from_raw_parts(tbl.data.cast::<u64>(), tbl.cap as usize) };
         for &lane in lanes {
             visit(lane);
         }
@@ -725,7 +739,7 @@ pub(crate) unsafe fn get_core<C: CellRepr>(t: *mut AlmTable, index: i64) -> C {
     let ptr = unsafe { tbl.data.add(index as usize * C::ESIZE) };
     if index >= tbl.border {
         alm_dbgln!(
-            "[hole] dense load beyond the border (possibly never-written): key {index} span {} border {}",
+            "[hole] dense load beyond the border (possibly never-written): key {index} span_len {} border {}",
             tbl.len,
             tbl.border
         );
@@ -744,13 +758,18 @@ pub(crate) unsafe fn get_core<C: CellRepr>(t: *mut AlmTable, index: i64) -> C {
 // zero the read zero-fills, poisoning the destination). What stays
 // outside the trap's universe — documented, not accidental: the
 // null-table zero (this entry inherits the macro's null->0, matching
-// get_core) and the in-span reserve hole (a never-written cell and a
-// cell written zero are bit-identical, A1 F2 — the runtime cannot tell
-// them apart; both stay the zero-render law's jurisdiction until a
-// presence bit exists; the trap's faces are unboxed only — Card 19's
+// get_core) and the INTERIOR dense gap (a never-written slot below the
+// written extent — a never-written cell and a cell written zero are
+// bit-identical, A1 F2 — the runtime cannot tell them apart; both stay
+// the zero-render law's jurisdiction until a presence bit exists; the
+// trap's faces are unboxed only — Card 19's
 // router — and Card 25's nil-tag check rides the Any face's probe
-// diamond, never this trap). The off-by-one class — the loop that reads
-// past the end — is exactly `index >= tbl.len` and dies here.
+// diamond, never this trap). The growth tail and the reserve hole left
+// this residual with Card 28's cap/span_len split (D2-rulings.md):
+// `len` is the written extent, so reads past it die HERE — the tail
+// now traps exactly like an out-of-span read. The off-by-one class —
+// the loop that reads past the end — is exactly `index >= tbl.len` and
+// dies here.
 pub(crate) unsafe fn get_trap_core<C: CellRepr>(
     t: *mut AlmTable,
     index: i64,
@@ -778,7 +797,7 @@ pub(crate) unsafe fn get_trap_core<C: CellRepr>(
     let ptr = unsafe { tbl.data.add(index as usize * C::ESIZE) };
     if index >= tbl.border {
         alm_dbgln!(
-            "[hole] dense trap-face load beyond the border (possibly never-written): key {index} span {} border {}",
+            "[hole] dense trap-face load beyond the border (possibly never-written): key {index} span_len {} border {}",
             tbl.len,
             tbl.border
         );

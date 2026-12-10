@@ -34,13 +34,14 @@ pub struct AlmTable {
     pub detached: u8,
     pub sparse_map: *mut HashMap<i64, u64>,
     pub border: i64,
+    pub cap: i64,
 }
 
 const _: () = {
     use std::mem::{offset_of, size_of};
     assert!(
         size_of::<AlmTable>() == alm_abi::ALM_TABLE_SIZE,
-        "AlmTable must stay the 56-byte ABI"
+        "AlmTable must stay the 64-byte ABI"
     );
 
     macro_rules! assert_abi_offsets {
@@ -63,6 +64,7 @@ const _: () = {
         detached == alm_abi::ALM_TABLE_DETACHED_OFFSET,
         sparse_map == alm_abi::ALM_TABLE_SPARSE_MAP_OFFSET,
         border == alm_abi::ALM_TABLE_BORDER_OFFSET,
+        cap == alm_abi::ALM_TABLE_CAP_OFFSET,
     }
 };
 
@@ -132,11 +134,15 @@ pub(crate) use alm_fatal;
 // The visibility lane (ALM_DBG=1): the in-span hole's observation
 // probe — the compiler-side twin of src/debug.rs's alm_dbgln!. F2
 // makes a never-written cell and a written zero bit-identical, so no
-// value test for nil exists — but the growth tail is locatable from
-// the header: a dense load with key >= border && key < span landed
-// beyond the contiguous prefix, the residual class the `in-span-hole`
-// dialect law names (D1-rulings.md Q4). Zero cost off; the line is
-// the decision input Card 26's exact_grow_probe gates on.
+// value test for nil exists — but an interior dense gap is locatable
+// from the header: a dense load with key >= border && key < span_len
+// landed beyond the contiguous prefix, the residual class the
+// `in-span-hole` dialect law names (D1-rulings.md Q4; narrowed by
+// Card 28's cap/span_len split — the growth tail and the reserve hole
+// answer ABSENT now, so this line fires on interior gaps only, and
+// only where the border trails the written extent, i.e. under Run).
+// Zero cost off; the line was the decision input Card 26's
+// exact_grow_probe gated on.
 macro_rules! alm_dbgln {
     ($($arg:tt)*) => {
         if dbg_enabled() {

@@ -1,4 +1,4 @@
-use crate::abi::ALM_TABLE_MODE_OFFSET;
+use crate::abi::{ALM_TABLE_LEN_OFFSET, ALM_TABLE_MODE_OFFSET};
 use crate::backend::decls::{SymId, Used};
 use crate::ir::{
     AnyReg, BlockId, CellGet, Int, MoveRegs, Ptr, Reg, Repr, StoreAttrs, StoreFace, TableKey,
@@ -432,16 +432,10 @@ pub(super) fn emit_table_set_fast<E: Repr>(
         LayoutVerdict::Dense => {
             code.push_str(&format!(
                 "{val_cast}\
-                   %ts{f}.d = load ptr, ptr %v{table}, !alias.scope !0\n\
-                   %ts{f}.s = getelementptr inbounds {ety}, ptr %ts{f}.d, i64 %v{index}\n\
-                   store {ety} {val_use}, ptr %ts{f}.s, !noalias !0\n\
+                   {dense_store}\
                    br label %b{cont}\n",
                 val_cast = val_cast,
-                f = f,
-                table = table.id,
-                index = index.id,
-                ety = ety,
-                val_use = val_use,
+                dense_store = inline_dense_store(f, table, index, ety, &val_use),
                 cont = cont
             ));
         }
@@ -463,25 +457,63 @@ pub(super) fn emit_table_set_fast<E: Repr>(
                    %ts{f}.is_dense = icmp eq i8 %ts{f}.mode, 0\n\
                    br i1 %ts{f}.is_dense, label %bts{f}dense, label %bts{f}sparse\n\n\
                  bts{f}dense:\n\
-                   %ts{f}.d = load ptr, ptr %v{table}, !alias.scope !0\n\
-                   %ts{f}.s = getelementptr inbounds {ety}, ptr %ts{f}.d, i64 %v{index}\n\
-                   store {ety} {val_use}, ptr %ts{f}.s, !noalias !0\n\
+                   {dense_store}\
                    br label %b{cont}\n\n\
                  bts{f}sparse:\n\
                    {checked}\
                    br label %b{cont}\n",
                 val_cast = val_cast,
+                dense_store = inline_dense_store(f, table, index, ety, &val_use),
                 checked = checked_store::<E>(f, table, index, &val_use, ety, row_symbol, decls),
                 mode = ALM_TABLE_MODE_OFFSET,
                 f = f,
                 table = table.id,
-                index = index.id,
-                ety = ety,
-                val_use = val_use,
                 cont = cont
             ));
         }
     }
+}
+
+// The fast store's inline dense arm (Card 28, D2-rulings.md): the
+// cell write PLUS the written-extent maintenance. `len` is span_len —
+// the highest written dense index + 1, the bound every read predicate
+// — and this arm bypasses set_core (the whole point of the envelope
+// fast path), so the max-bump rides here: without it a proven fill
+// loop would leave span_len trailing its own writes and the reads
+// would call just-written cells ABSENT. Zero corpus cost measured: the
+// corpus has no fast-store sites (the Card 22 Q10 census), so no
+// locked .ll contains this arm — the IR growth is real but
+// unexercised, exactly the branch D2 §5's bridge note anticipated.
+fn inline_dense_store(
+    f: usize,
+    table: &Reg<Ptr>,
+    index: &Reg<Int>,
+    ety: &str,
+    val_use: &str,
+) -> String {
+    // The lines emit at column 0 — the shape the pre-split arm had
+    // (the string-continuation escapes ate the indentation, so
+    // attach_dbg never decorated this arm and the locks carry it
+    // bare). Keeping the shape makes a lock diff purely additive: the
+    // four original lines stay byte-identical, only the five
+    // maintenance lines join them.
+    format!(
+        "%ts{f}.d = load ptr, ptr %v{table}, !alias.scope !0\n\
+%ts{f}.s = getelementptr inbounds {ety}, ptr %ts{f}.d, i64 %v{index}\n\
+store {ety} {val_use}, ptr %ts{f}.s, !noalias !0\n\
+%ts{f}.lp = getelementptr inbounds i8, ptr %v{table}, i64 {len_off}\n\
+%ts{f}.l = load i64, ptr %ts{f}.lp, !alias.scope !0\n\
+%ts{f}.cnd = add i64 %v{index}, 1\n\
+%ts{f}.g = icmp sgt i64 %ts{f}.cnd, %ts{f}.l\n\
+%ts{f}.n = select i1 %ts{f}.g, i64 %ts{f}.cnd, i64 %ts{f}.l\n\
+store i64 %ts{f}.n, ptr %ts{f}.lp, !noalias !0\n",
+        f = f,
+        table = table.id,
+        index = index.id,
+        ety = ety,
+        val_use = val_use,
+        len_off = ALM_TABLE_LEN_OFFSET,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
