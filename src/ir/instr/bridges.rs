@@ -354,6 +354,15 @@ pub fn table_span_seal(table: Reg<Ptr>, extent: Reg<Int>, entered: Reg<Bool>) ->
     })
 }
 
+// Card 30: the border seal (see Instr::TableBorderSeal).
+pub fn table_border_seal(table: Reg<Ptr>, border: Reg<Int>, entered: Reg<Bool>) -> Instruction {
+    Instruction(Instr::TableBorderSeal {
+        table,
+        border,
+        entered,
+    })
+}
+
 pub fn table_reserve(table: Reg<Ptr>, bound: Reg<Int>) -> Instruction {
     Instruction(Instr::TableReserve { table, bound })
 }

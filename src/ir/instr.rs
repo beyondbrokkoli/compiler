@@ -172,6 +172,18 @@ pub enum Instr {
         extent: Reg<Int>,
         entered: Reg<Bool>,
     },
+    // Card 30: the border seal — the exit-seal machinery aimed at the
+    // header's border field, for the FillProof claims (the contiguous
+    // prefix proofs) under --len=run. border = the law's own final
+    // value when the loop ran (the highest contiguous key at base-0,
+    // the count face at base-1), 0 when it never ran — a PLAIN
+    // assignment, never a max: border under Run is a contiguity law,
+    // and the prefix proof is what justifies writing it whole.
+    TableBorderSeal {
+        table: Reg<Ptr>,
+        border: Reg<Int>,
+        entered: Reg<Bool>,
+    },
     TableFree {
         table: Reg<Ptr>,
     },

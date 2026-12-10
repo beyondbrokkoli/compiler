@@ -122,6 +122,16 @@ struct LaneSink<'a> {
     seal_kills: BTreeSet<(NodeId, String)>,
     seal_loop_kills: BTreeSet<NodeId>,
     steps: BTreeMap<NodeId, Option<i64>>,
+    // Card 30: the in-loop `#` reads of a claimed base — the running
+    // Lua length is observable, and the border face (the exit seal and
+    // the Stamp promotion it justifies) answers it only through the
+    // checked lane's per-store walk. A claim with one loses its
+    // FillProof; the len seal's own kill (seal_kills) already fired.
+    len_reads: BTreeSet<(NodeId, String)>,
+    // Card 30: the border-seal plans, collected beside the FillProofs
+    // — (loop, base) -> the claim's key offset k. Only proof-carrying
+    // claims land here; the lowerer emits under --len=run alone.
+    border_seals: BTreeMap<NodeId, BTreeMap<String, i64>>,
 }
 
 #[derive(Default)]
@@ -166,6 +176,8 @@ impl Analyzer {
             seal_kills: BTreeSet::new(),
             seal_loop_kills: BTreeSet::new(),
             steps: BTreeMap::new(),
+            len_reads: BTreeSet::new(),
+            border_seals: BTreeMap::new(),
         };
         scan_stmts(stmts, &mut Vec::new(), &mut ConstEnv::new(), &mut sink, 0);
         for (loop_id, hits) in sink.ctor {
@@ -193,15 +205,22 @@ impl Analyzer {
             if rec.poisoned {
                 continue;
             }
-            let starts_at_phys_zero = self.surface.index_base() == 1
-                && self
-                    .layout
-                    .reserve_plans
-                    .get(loop_id)
-                    .and_then(|p| p.entry_lb)
-                    .is_some_and(|lb| {
-                        !rec.minted.is_empty() && rec.minted.iter().all(|(_, k)| lb + *k == 0)
-                    });
+            // Card 30: the physical-zero conjunct is base-agnostic —
+            // the first store's physical index is entry_lb + k with
+            // k = -index_base (Guard) or the offset (GuardOffset), so
+            // `lb + k == 0` reads the same in both spellings (base-1:
+            // lb 1, k -1; base-0: lb 0, k 0). The old `index_base() == 1`
+            // conjunct was the 1-based definition of "physical zero"
+            // talking, and it kept every base-0 prefix fill out of the
+            // Run-mode proofs — the unification gap.
+            let starts_at_phys_zero = self
+                .layout
+                .reserve_plans
+                .get(loop_id)
+                .and_then(|p| p.entry_lb)
+                .is_some_and(|lb| {
+                    !rec.minted.is_empty() && rec.minted.iter().all(|(_, k)| lb + *k == 0)
+                });
             let no_break = !sink.break_loops.contains(loop_id);
             let sole_writer = claim_counts.get(base).copied().unwrap_or(0) == 1
                 && !sink.row_stored.contains(base)
@@ -211,7 +230,21 @@ impl Analyzer {
                     .minted
                     .iter()
                     .all(|(s, _)| sink.fast.get(s).is_some_and(|e| !e.row_reserve));
-            if starts_at_phys_zero && no_break && sole_writer && scalar {
+            // Card 30: the border face's two conjuncts. The stamp the
+            // proof justifies is a CONTIGUITY law — border under Run is
+            // the contiguous-prefix end, so the fill must advance by
+            // one (a stride fill leaves gaps the reserve's high-water
+            // stamp would lie about). And a mid-loop `#` read observes
+            // the running Lua length, which no exit stamp can replay.
+            let contiguous = sink.steps.get(loop_id).copied().flatten() == Some(1);
+            let unobserved_len = !sink.len_reads.contains(&(*loop_id, base.clone()));
+            if starts_at_phys_zero
+                && no_break
+                && sole_writer
+                && scalar
+                && contiguous
+                && unobserved_len
+            {
                 sink.fill_proofs.insert(
                     base.clone(),
                     crate::shape::FillProof {
@@ -221,9 +254,19 @@ impl Analyzer {
                         scalar,
                     },
                 );
+                // The border seal rides the proof: the claim's key
+                // offset is the seal's arithmetic (all minted stores
+                // share one shape, so one k speaks for the claim).
+                if let Some(&(_, k)) = rec.minted.first() {
+                    sink.border_seals
+                        .entry(*loop_id)
+                        .or_default()
+                        .insert(base.clone(), k);
+                }
             }
         }
         self.layout.fill_proofs = sink.fill_proofs;
+        self.layout.border_seals = sink.border_seals;
         for (loop_id, max_k) in key_offsets {
             if let Some(plan) = self.layout.reserve_plans.get_mut(&loop_id) {
                 plan.key_offset = max_k;
@@ -760,6 +803,13 @@ fn scan_expr(expr: &Expr, sink: &mut LaneSink, frames: &[LaneFrame], cond: u32) 
                 for frame in frames.iter() {
                     if frame.pre_header.contains(base) || frame.nested.contains(base) {
                         sink.seal_kills.insert((frame.loop_id, base.clone()));
+                        // Card 30: the border face's own ledger — the
+                        // running Lua length is observable mid-loop,
+                        // so the claim's FillProof (and with it the
+                        // exit border seal and the Stamp promotion)
+                        // dies; the checked lane walks the running
+                        // count instead.
+                        sink.len_reads.insert((frame.loop_id, base.clone()));
                     }
                 }
             }

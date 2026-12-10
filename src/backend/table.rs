@@ -1,4 +1,4 @@
-use crate::abi::{ALM_TABLE_LEN_OFFSET, ALM_TABLE_MODE_OFFSET};
+use crate::abi::{ALM_TABLE_BORDER_OFFSET, ALM_TABLE_LEN_OFFSET, ALM_TABLE_MODE_OFFSET};
 use crate::backend::decls::{SymId, Used};
 use crate::ir::{
     AnyReg, BlockId, Bool, CellGet, Int, MoveRegs, Ptr, Reg, Repr, StoreAttrs, StoreFace, TableKey,
@@ -559,6 +559,34 @@ store i64 %ts{f}.xn, ptr %ts{f}.xp, !noalias !0\n",
         entered = entered.id,
         extent = extent.id,
         len_off = ALM_TABLE_LEN_OFFSET,
+    ));
+}
+
+// Card 30: the border seal's lowering — border = the law's own final
+// value when the loop ran, 0 when it never ran. A PLAIN assignment
+// (the prefix proof justifies writing the contiguous-prefix end
+// whole; no max — border under Run is a contiguity law, and a max
+// would lie about gaps), so the form is one select against the zero
+// constant and one store — no load, the old border never matters.
+// Column 0, like the arm and the len seal: attach_dbg-bare, the
+// locks carry it undecorated.
+pub(super) fn emit_table_border_seal(
+    table: &Reg<Ptr>,
+    border: &Reg<Int>,
+    entered: &Reg<Bool>,
+    seam: usize,
+    code: &mut String,
+) {
+    let f = seam;
+    code.push_str(&format!(
+        "%tb{f}.p = getelementptr inbounds i8, ptr %v{table}, i64 {border_off}\n\
+%tb{f}.s = select i1 %v{entered}, i64 %v{border}, i64 0\n\
+store i64 %tb{f}.s, ptr %tb{f}.p, !noalias !0\n",
+        f = f,
+        table = table.id,
+        entered = entered.id,
+        border = border.id,
+        border_off = ALM_TABLE_BORDER_OFFSET,
     ));
 }
 

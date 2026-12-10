@@ -1,0 +1,29 @@
+# Card 30: the border faces under --len=run — the len-mode
+# unification's pin (the case comment in the .lua carries the law).
+# #t is ONE integer read of the header's border field; the len toggle
+# binds the stamping law. The default lane (reserve, base-0) renders
+# the reserved span on faces 1-4 and mid-loop on face 5 — the
+# catalogued len-reserve-base0 law's territory, unchanged by this
+# card (the reserve's stamp dominates the checked high-water, so the
+# fast lane's frozen border is output-identical there). The two
+# --len=run lanes agree with the Luas on every face outright: at
+# base-0 the widened FillProof rides the fast lane (the ctor stamps
+# Reserve law, the reserve stamps the span, and the exit border seal
+# writes the law's own final value — extent - 1, the highest
+# contiguous key); at base-1 the two pre-card defects are gone (the
+# stride fill's FillProof dies at the step-1 contiguity conjunct and
+# the checked lane walks the contiguity frontier to 1; the mid-loop #
+# read kills the FillProof and the checked lane replays the running
+# count 0..7). The bare --index-base=1 lane stays ungraded: its
+# reserve-law faces (8 8 8 4 8x8) are len-reserve-base0's phenomenon
+# at base-1, and the entry's closes does not reach that lane — the
+# lead's catalog call, recorded in the commit.
+alm: accept
+exe: out /^8%s+9%s+9%s+5%s+9%s+9%s+9%s+9%s+9%s+9%s+9%s+9%s*$/
+split: len-reserve-base0
+pair: agree
+lua54: out /^7%s+8%s+1%s+0%s+0%s+1%s+2%s+3%s+4%s+5%s+6%s+7%s*$/
+luajit: out /^7%s+8%s+1%s+0%s+0%s+1%s+2%s+3%s+4%s+5%s+6%s+7%s*$/
+exe@len=run: out /^7%s+8%s+1%s+0%s+0%s+1%s+2%s+3%s+4%s+5%s+6%s+7%s*$/
+exe@len=run+index-base=1: out /^7%s+8%s+1%s+0%s+0%s+1%s+2%s+3%s+4%s+5%s+6%s+7%s*$/
+lanes: --len=run, --len=run --index-base=1

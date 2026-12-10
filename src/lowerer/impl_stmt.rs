@@ -1,6 +1,7 @@
 use super::bridges::{FastProof, StoreLane, choose_store_lane};
 use super::collectors::{as_ident, find_moved_names, find_mutated_vars};
 use super::*;
+use crate::surface::LenMode;
 
 impl<'a> IrLowerer<'a> {
     pub(super) fn lower_stmt(&mut self, stmt: &Stmt) -> Result<(), LowerError> {
@@ -593,6 +594,68 @@ impl<'a> IrLowerer<'a> {
                         let ent_reg = self.next_reg();
                         self.cmp3(bridges::less, ent_reg, entry_reg, b_reg);
                         self.emit(bridges::table_span_seal(t_reg, ext_reg, Reg::new(ent_reg)));
+                    }
+                }
+
+                // Card 30: the border seals — the exit-seal machinery
+                // aimed at the header's border field, for the
+                // FillProof claims under --len=run. The proof's ctor
+                // stamps Reserve law at runtime and the pre-header
+                // reserve stamps border with the reserved span — the
+                // Lua face only for the contiguous ran shape at
+                // base-1 (the base-0 reserve overstates by one: the
+                // span holds [0, bound) but the Lua border ends at
+                // bound - 1). The seal writes the law's own final
+                // value instead: border = entered ? final : 0 — a
+                // PLAIN assignment, never a max (border under Run is
+                // a contiguity law; the mint's step-1 conjunct is
+                // what justifies writing it whole). final is the len
+                // seal's extent at base-1 (the count face) and
+                // extent - 1 at base-0 (the highest contiguous key);
+                // the zero arm covers the never-ran loop — a dynamic
+                // entry can be dead under a positive reserve. The
+                // bound+offset arithmetic already ran under the
+                // reserve, which fatals on overflow, so the add
+                // cannot wrap.
+                if self.surface.len_mode() == LenMode::Run
+                    && let Some(borders) = self.shape.border_seals.get(&stmt.id())
+                    && let (Some((guard, _)), Some(b_reg), Some(entry_reg)) =
+                        (&plan, conv_bound_reg, guard_entry_reg)
+                {
+                    let final_reg = int_of(self.read_var(guard)?.reg)?;
+                    for (base, k) in borders {
+                        let t_reg = ptr_of(self.read_var(base)?.reg)?;
+                        let off = *k
+                            + if self.surface.index_base() == 0 {
+                                -1
+                            } else {
+                                0
+                            };
+                        let bord_reg = match off {
+                            // The len seal's zero-skip idiom: a
+                            // GuardOffset spelling whose offset
+                            // cancels takes the guard's final value
+                            // directly.
+                            0 => final_reg,
+                            _ => {
+                                let off_reg = self.next_reg();
+                                self.emit(bridges::load_int(Reg::new(off_reg), off));
+                                let sum_reg = self.next_reg();
+                                self.emit(bridges::add(
+                                    Reg::new(sum_reg),
+                                    final_reg,
+                                    Reg::new(off_reg),
+                                ));
+                                Reg::new(sum_reg)
+                            }
+                        };
+                        let ent_reg = self.next_reg();
+                        self.cmp3(bridges::less, ent_reg, entry_reg, b_reg);
+                        self.emit(bridges::table_border_seal(
+                            t_reg,
+                            bord_reg,
+                            Reg::new(ent_reg),
+                        ));
                     }
                 }
 

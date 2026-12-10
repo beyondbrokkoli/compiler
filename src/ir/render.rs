@@ -476,6 +476,17 @@ fn write_instr(
                 table.id, extent.id, entered.id
             );
         }
+        Instr::TableBorderSeal {
+            table,
+            border,
+            entered,
+        } => {
+            let _ = writeln!(
+                out,
+                "  table-border-seal %v{}, border %v{}, entered %v{}",
+                table.id, border.id, entered.id
+            );
+        }
         Instr::TableReserve { table, bound } => {
             let _ = writeln!(out, "  table-reserve %v{}, %v{}", table.id, bound.id);
         }

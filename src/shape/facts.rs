@@ -251,6 +251,13 @@ pub struct ShapeFacts {
     pub fast_stores: BTreeMap<NodeId, FastStoreElig>,
     pub reserve_plans: BTreeMap<NodeId, ReservePlan>,
     pub seal_plans: BTreeMap<NodeId, BTreeMap<String, SealPlan>>,
+    // Card 30: the border seals — the same exit-seal machinery aimed
+    // at the header's border field, for the FillProof claims (the
+    // contiguous-prefix proofs) under --len=run. Value: the claim's
+    // store key offset k (the guard's physical offset); the mint's
+    // contiguity law pins the guard step to 1, so the law's final
+    // border value is guard_final + k - (base-0 ? 1 : 0).
+    pub border_seals: BTreeMap<NodeId, BTreeMap<String, i64>>,
     pub fill_proofs: BTreeMap<String, FillProof>,
     pub site_names: BTreeMap<usize, String>,
     pub stored_ctor_parents: BTreeSet<usize>,
