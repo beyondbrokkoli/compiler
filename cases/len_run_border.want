@@ -14,16 +14,25 @@
 # stride fill's FillProof dies at the step-1 contiguity conjunct and
 # the checked lane walks the contiguity frontier to 1; the mid-loop #
 # read kills the FillProof and the checked lane replays the running
-# count 0..7). The bare --index-base=1 lane stays ungraded: its
-# reserve-law faces (8 8 8 4 8x8) are len-reserve-base0's phenomenon
-# at base-1, and the entry's closes does not reach that lane — the
-# lead's catalog call, recorded in the commit.
+# count 0..7). The bare --index-base=1 lane is graded since Card 31:
+# its faces (8 8 8 4 8x8) are the same reserve-stamp phenomenon at
+# base-1 — the pre-header reserve dominates every face (the amounts
+# shift by the base where the claim mints — u/s/d/m ride the widened
+# bound-1; the t claim dies at admission, its first key lands at
+# physical -1, so its plan reserves the plain bound 8 — and face 2
+# even agrees with the Luas outright, 8 = 8). The entry's closes
+# widened to --len=run alone (the lead's catalog call, granted with
+# Card 31), and the lane rides the per-lane split@ pin anchored by
+# its own exe@ pin — the Anchor Law, because the sibling rule cannot
+# hold here: the base-1 stdout differs from the default lane's.
 alm: accept
 exe: out /^8%s+9%s+9%s+5%s+9%s+9%s+9%s+9%s+9%s+9%s+9%s+9%s*$/
 split: len-reserve-base0
 pair: agree
 lua54: out /^7%s+8%s+1%s+0%s+0%s+1%s+2%s+3%s+4%s+5%s+6%s+7%s*$/
 luajit: out /^7%s+8%s+1%s+0%s+0%s+1%s+2%s+3%s+4%s+5%s+6%s+7%s*$/
+exe@index-base=1: out /^8%s+8%s+8%s+4%s+8%s+8%s+8%s+8%s+8%s+8%s+8%s+8%s*$/
+split@index-base=1: len-reserve-base0
 exe@len=run: out /^7%s+8%s+1%s+0%s+0%s+1%s+2%s+3%s+4%s+5%s+6%s+7%s*$/
 exe@len=run+index-base=1: out /^7%s+8%s+1%s+0%s+0%s+1%s+2%s+3%s+4%s+5%s+6%s+7%s*$/
-lanes: --len=run, --len=run --index-base=1
+lanes: --len=run, --len=run --index-base=1, --index-base=1

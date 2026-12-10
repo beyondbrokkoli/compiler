@@ -694,9 +694,11 @@ local CATALOG = {
     law = "the numeric for-limit excludes the limit; Lua runs it inclusive",
     closes = "--for-limit=inclusive" },
   { id = "len-reserve-base0",
-    law = "under reserve with base-0 rows, # renders the reserved span "
-      .. "(the stored literal key counts); Lua's border runs the contiguous prefix",
-    closes = "--len=run --index-base=1" },
+    law = "under --len=reserve, # renders the reserve's stamp — the reserved "
+      .. "span or the stored keys' high-water, whichever stands higher (both "
+      .. "row bases; a base-1 fill whose first key lands below physical zero "
+      .. "reserves the plain bound) — Lua's border runs the contiguous prefix",
+    closes = "--len=run" },
   { id = "int-flt-cross-tag",
     law = "an Any cell's Int == Flt stays false — the dialect's strict "
       .. "numeric separation; the Luas cross the int/float line (NaN64 Ruling 2)",
