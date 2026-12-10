@@ -28,6 +28,12 @@ fn abort_alloc(bytes: usize) -> ! {
     alm_fatal!("alm: table allocation of {bytes} bytes failed")
 }
 
+// The [grow] lines are Card 26's receipt (D1-rulings.md Q4's named
+// probe, exact_grow_probe.lua): one line per growth, the path named so
+// the realloc count is a grep — the O(N²) churn claim is counted, not
+// reasoned. ALM_DBG-gated (the Card 27 visibility lane), zero behavior
+// change when the env is off; grow_vm and graduate are reached only
+// from here, so these four sites are the growth universe.
 pub(crate) unsafe fn span_grow(tbl: &mut AlmTable, want: i64) {
     if want < 0 || want <= tbl.len {
         return;
@@ -35,19 +41,35 @@ pub(crate) unsafe fn span_grow(tbl: &mut AlmTable, want: i64) {
     let new_len = want.max(tbl.len.wrapping_mul(2)).max(8);
     let new_bytes = bytes_of(new_len, tbl.esize).unwrap_or_else(|| abort_alloc(usize::MAX));
     if tbl.reserve != 0 {
+        alm_dbgln!(
+            "[grow] tbl {tbl:p} grow_vm want {want} len {} new {new_len}",
+            tbl.len
+        );
         unsafe { grow_vm(tbl, new_bytes) };
         tbl.len = new_len;
         return;
     }
     if new_bytes >= GRADUATE_AT && vm_enabled() {
+        alm_dbgln!(
+            "[grow] tbl {tbl:p} graduate want {want} len {} new {new_len}",
+            tbl.len
+        );
         unsafe { graduate(tbl, new_bytes) };
         tbl.len = new_len;
         return;
     }
     let new = elem_layout(new_len, tbl.esize);
     let buf = if tbl.data.is_null() {
+        alm_dbgln!(
+            "[grow] tbl {tbl:p} alloc_zeroed want {want} len {} new {new_len}",
+            tbl.len
+        );
         unsafe { alloc_zeroed(new) }
     } else {
+        alm_dbgln!(
+            "[grow] tbl {tbl:p} realloc want {want} len {} new {new_len}",
+            tbl.len
+        );
         let old = elem_layout(tbl.len, tbl.esize);
         let grown = unsafe { realloc(tbl.data.cast(), old, new.size()) };
 
