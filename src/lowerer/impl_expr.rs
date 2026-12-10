@@ -497,8 +497,12 @@ impl<'a> IrLowerer<'a> {
                 // arrives: its comparison folded). The probe mints the
                 // presence call INSTEAD of the load — the comparison
                 // never consumes the cell's value, only its presence (A1
-                // F2: no value test for nil, ever) — so it rides every
-                // elem face and both key lanes, repr-independent. The
+                // F2: no value test for nil on the unboxed faces) — so
+                // it rides every elem face and both key lanes,
+                // repr-independent. The Any face does NOT arrive here:
+                // Card 25 routes it at the eq (the nil-tag diamond — the
+                // stored nil's NaN64 tag is testable and presence alone
+                // cannot answer). The
                 // probe check comes FIRST: the trap set is disjoint by
                 // construction (one node cannot sit under both an
                 // arithmetic pair and an eq-nil), but the probe is the
@@ -712,6 +716,43 @@ impl<'a> IrLowerer<'a> {
                 // table_has + Branch + the plain typed get, the
                 // reduction the probe's own mint.
                 self.lower_two_probe_eq(left, right, matches!(op, BinOp::NotEqual), reg)
+            }
+            Expr::BinaryOp {
+                op: op @ (BinOp::Equal | BinOp::NotEqual),
+                left,
+                right,
+                ..
+            } if self.any_cell_probe_eq(left, right) => {
+                // Tier 3b: the nil-tag probe face (Card 25 — Q6's
+                // ruling, D1-rulings.md §3). A PRESENT Table<Any> cell
+                // can hold the nil VALUE — `a[0] = t[2]` with t[2]
+                // proven absent stores ALM_ANY_NIL (the nil_read
+                // consume) — and the presence answer cannot see it
+                // (the Card 21 residual, measured): the bare
+                // `has == 0` mint answered `== nil` false where the
+                // Luas answer nil == nil's true. Q6 narrows A1 F2 to
+                // UNBOXED cells — the stored nil carries the NaN64 nil
+                // tag and IS testable — so the Any face's probe lowers
+                // through the guarded diamond: the presence call
+                // answers absence, and the present path inspects the
+                // loaded cell against ALM_ANY_NIL with alm_any_eq (the
+                // Card 15 symbol). ZERO new IR variants, ZERO new
+                // runtime symbols. The unboxed faces keep the bare
+                // mint below (their cells cannot hold nil — the store
+                // typing rules refuse the RHS; presence alone stays
+                // exact). The nil operand never lowers: it is the
+                // comparator the diamond bakes (absent IS nil == nil's
+                // answer; present compares against the minted nil
+                // value), and a literal carries no side effects to
+                // order.
+                let read = if matches!(**left, Expr::Nil { .. }) {
+                    right
+                } else {
+                    left
+                };
+                let negate = matches!(op, BinOp::NotEqual);
+                let (t_reg, key, _) = self.lower_read_parts(read)?;
+                self.lower_nil_tag_probe(t_reg, key, negate, reg)
             }
             Expr::BinaryOp {
                 op, left, right, ..

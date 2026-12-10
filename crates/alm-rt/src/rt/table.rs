@@ -135,9 +135,15 @@ pub unsafe extern "C" fn alm_tbl_len(t: *const AlmTable) -> i64 {
 
 // Tier 3b-i (nil-presence-design §2, the nil-probe row —
 // split-presence): the presence probe. The eq probe's PRESENCE answer,
-// read from the runtime, never from the cell (A1 F2: a never-written
-// cell and a written zero are bit-identical — no value test for nil,
-// ever). The predicate is Card 16's zero-fill set read as its
+// read from the runtime, never from the cell (A1 F2, the unboxed
+// faces: a never-written cell and a written zero are bit-identical —
+// no value test for nil there, and a nil cannot even be stored into a
+// homogeneous cell). Card 25 completes the Any face one layer up: the
+// stored nil in a Table<Any> cell carries the NaN64 nil tag and IS
+// testable — the lowerer's nil-tag diamond adds the alm_any_eq
+// inspection on top of this presence answer (zero new runtime symbols;
+// this symbol stays value-blind, the runtime stays policy-free). The
+// predicate is Card 16's zero-fill set read as its
 // complement — one law, two faces: has(t, k) is 1 exactly where the
 // plain get would NOT have zero-filled (the overflow hit, or the
 // in-span dense slot; for a str key the string-key map's hit, a map
@@ -741,7 +747,9 @@ pub(crate) unsafe fn get_core<C: CellRepr>(t: *mut AlmTable, index: i64) -> C {
 // get_core) and the in-span reserve hole (a never-written cell and a
 // cell written zero are bit-identical, A1 F2 — the runtime cannot tell
 // them apart; both stay the zero-render law's jurisdiction until a
-// presence bit exists). The off-by-one class — the loop that reads
+// presence bit exists; the trap's faces are unboxed only — Card 19's
+// router — and Card 25's nil-tag check rides the Any face's probe
+// diamond, never this trap). The off-by-one class — the loop that reads
 // past the end — is exactly `index >= tbl.len` and dies here.
 pub(crate) unsafe fn get_trap_core<C: CellRepr>(
     t: *mut AlmTable,

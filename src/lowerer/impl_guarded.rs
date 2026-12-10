@@ -297,7 +297,12 @@ impl<'a> IrLowerer<'a> {
     /// The tree's reduction: exactly one operand proven absent. The
     /// absent side IS the nil value, so the surviving read's presence
     /// alone answers — has == 0 IS `read == nil` (the Card 17 probe's
-    /// own mint), its negation IS `read ~= nil`.
+    /// own mint), its negation IS `read ~= nil`. Card 25 carves the
+    /// Any face out of that law: a PRESENT Table<Any> cell can hold
+    /// the nil VALUE (the nil_read consume stores ALM_ANY_NIL), so the
+    /// surviving read's nil-ness is presence AND tag — the reduction
+    /// routes through the nil-tag diamond, the unboxed faces keep the
+    /// bare mint (their cells cannot hold nil).
     fn lower_nil_sibling_eq(
         &mut self,
         read: &Expr,
@@ -309,7 +314,7 @@ impl<'a> IrLowerer<'a> {
         // source order: the left operand first, whichever it carries.
         // The absent side lowers through its own consume — the nil
         // value, 13d's law — and the mint is discarded.
-        let (t_reg, key, _ty) = if read_is_left {
+        let (t_reg, key, face) = if read_is_left {
             let parts = self.lower_read_parts(read)?;
             let _ = self.lower_expr(absent, None)?;
             parts
@@ -317,6 +322,9 @@ impl<'a> IrLowerer<'a> {
             let _ = self.lower_expr(absent, None)?;
             self.lower_read_parts(read)?
         };
+        if matches!(face, Ty::Any) {
+            return self.lower_nil_tag_probe(t_reg, key, negate, reg);
+        }
         let has = self.next_reg();
         self.emit(bridges::table_has(Reg::new(has), t_reg, key));
         let zero = self.next_reg();
@@ -332,5 +340,110 @@ impl<'a> IrLowerer<'a> {
             reg: AnyReg::Bool(Reg::new(reg)),
             ty: Ty::Bool,
         })
+    }
+
+    /// The nil-tag probe (Card 25 — Q6's ruling, D1-rulings.md §3):
+    /// the `== nil` / `~= nil` answer for a read whose elem face is
+    /// Any. A PRESENT Table<Any> cell can hold the nil VALUE — `a[0] =
+    /// t[2]` with t[2] proven absent stores ALM_ANY_NIL — and the
+    /// presence answer cannot see it (the Card 21 residual, measured):
+    /// the bare `has == 0` mint answered `== nil` false where the Luas
+    /// answer nil == nil's true. Q6 narrows A1 F2 to UNBOXED cells —
+    /// the stored nil carries the NaN64 nil tag and IS testable — so
+    /// the diamond keeps the probe's presence call for absence
+    /// (has == 0 IS nil, the Card 17 law) and the present path
+    /// inspects the loaded cell against ALM_ANY_NIL with alm_any_eq
+    /// (the Card 15 symbol: nil == nil true, cross-tag false) — a
+    /// present cell holding the nil value answers exactly as the
+    /// absent path does. ZERO new IR variants, ZERO new runtime
+    /// symbols. The obj and key lower BEFORE this helper (the caller
+    /// owns the eager contract); the diamond itself mints constants
+    /// only. The in-span hole is untouched: a never-written Any cell
+    /// is the zero word, not the nil tag — the hole stays invisible to
+    /// any value test (Q4's law stands).
+    pub(super) fn lower_nil_tag_probe(
+        &mut self,
+        t_reg: Reg<Ptr>,
+        key: TableKey,
+        negate: bool,
+        reg: RegId,
+    ) -> Result<TypedReg, LowerError> {
+        let has = self.next_reg();
+        self.emit(bridges::table_has(Reg::new(has), t_reg, key));
+        let zero = self.next_reg();
+        self.emit(bridges::load_int(Reg::new(zero), 0));
+        let cond = self.next_reg();
+        self.cmp3(bridges::less::<Int>, cond, Reg::new(zero), Reg::new(has));
+        let present_bb = self.new_block();
+        let absent_bb = self.new_block();
+        let join_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+            cond: Reg::new(cond),
+            true_block: present_bb,
+            false_block: absent_bb,
+        });
+        // present: the cell's VALUE answers — the tag inspection. The
+        // Any face loads the raw NaN64 lane, and nil == nil is true by
+        // Card 15's own law, so the compare against the minted nil
+        // value is the tag test.
+        self.current_block = present_bb;
+        let load_reg = self.next_reg();
+        let load = self.table_get(load_reg, t_reg, key, &Ty::Any);
+        let nil_val = self.next_reg();
+        self.emit(bridges::load_any_nil(Reg::new(nil_val)));
+        let tag = self.next_reg();
+        match ord_pair(load, AnyReg::Any(Reg::new(nil_val)))? {
+            OrdPair::AA(a, b) => self.cmp3(bridges::eq, tag, a, b),
+            _ => unreachable!(
+                "the Any face loads an Any cell — the tag compare is \
+                 AA by construction"
+            ),
+        }
+        let present_val = if negate {
+            let n = self.next_reg();
+            self.emit(bridges::not(Reg::new(n), Reg::new(tag)));
+            AnyReg::Bool(Reg::new(n))
+        } else {
+            AnyReg::Bool(Reg::new(tag))
+        };
+        self.terminate(Terminator::Jump(join_bb));
+        // absent: nil == nil's own answer — true for ==, false for ~=.
+        self.current_block = absent_bb;
+        let absent_reg = self.next_reg();
+        self.emit(bridges::load_bool(Reg::new(absent_reg), !negate));
+        self.terminate(Terminator::Jump(join_bb));
+        // join: the comparison's own repr.
+        self.current_block = join_bb;
+        self.emit(bridges::phi(
+            RegKind::Bool,
+            reg,
+            vec![
+                (present_bb, present_val),
+                (absent_bb, AnyReg::Bool(Reg::new(absent_reg))),
+            ],
+        ));
+        Ok(TypedReg {
+            reg: AnyReg::Bool(Reg::new(reg)),
+            ty: Ty::Bool,
+        })
+    }
+
+    /// Card 25's route predicate: the eq/ne whose ONE nil-literal
+    /// operand sits beside a probe read whose elem face is Any — the
+    /// tagged-cell face the bare presence mint cannot answer alone.
+    /// The face consult is the last conjunct, so only a read that
+    /// reaches the lowerer's plain path today (every probe read does)
+    /// ever touches it.
+    pub(super) fn any_cell_probe_eq(&self, left: &Expr, right: &Expr) -> bool {
+        let read = match (left, right) {
+            (Expr::Nil { .. }, r) if !matches!(r, Expr::Nil { .. }) => r,
+            (l, Expr::Nil { .. }) if !matches!(l, Expr::Nil { .. }) => l,
+            _ => return false,
+        };
+        let Expr::Index { obj, .. } = read else {
+            return false;
+        };
+        self.shape.probe_reads.contains(&read.id())
+            && self.elem_face_of(obj).is_ok_and(|f| matches!(f, Ty::Any))
     }
 }

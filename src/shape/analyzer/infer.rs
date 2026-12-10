@@ -920,7 +920,11 @@ impl Analyzer {
                         // Tier 3b-i: a bracket read beside the nil literal
                         // is a probe candidate — the comparison needs a
                         // PRESENCE answer from the runtime, not the cell's
-                        // value (A1 F2: no value test for nil, ever). The
+                        // value (A1 F2, the unboxed faces: no value test
+                        // for nil there; Card 25 narrows F2 — the Any
+                        // face's stored nil carries the NaN64 tag and the
+                        // lowerer's diamond inspects it, this record is
+                        // unchanged). The
                         // evaluation subtracts nil_reads: a proven-absent
                         // operand folds at the checker (13d extended —
                         // absent == nil is true), so its entry would
