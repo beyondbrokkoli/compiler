@@ -8,10 +8,15 @@
 # 32 drops that conjunct (the second-store face it also guarded is
 # other_writes' jurisdiction) and adds the border_kills ledger (the
 # rebind/shadow and conditional-store kills; the cell-read kills stay
-# the len seal's alone). shift: off — the row stores' own bracket
-# literals would move under the materialization (r[0] -> r[1]) and
-# compare two different programs; verbatim, the dynamic-key row reads
-# read the same slot on every lane and agree with the Luas outright.
+# the len seal's alone). The case rides the materialization under
+# Per-Table Frame Coherence (Cards S1/S2): Frame A — t, u, s, m, w,
+# the five #-observed tables (every dynamic access unmarked; t's
+# bound probe holds base-exact with --@ so the twin probes the exact
+# bound), Frame S — the inner rows r and s[p] (their literal
+# row-origin stores travel, exercising base-1 physical slot 0, and
+# the colliding dynamic reads carry the [(b)] travel mark). Every
+# face reads the same slot on every lane and agrees with the Luas
+# outright.
 # The default lane renders the reserved span on the five # faces — the
 # catalogued len-reserve-base0 law's territory (the Card 31 widening
 # covers both row bases); the value faces agree. The two --len=run
@@ -25,7 +30,6 @@
 # measured in the IR (5 checked birth stores and 0 border seals
 # before; the promoted ctors, the bare arms and both seals after —
 # the default lane's IR byte-identical).
-shift: off
 alm: accept
 exe: out /^8%s+true%s+4%s+2%s+6%s+2%s+6%s+9%s*$/
 split: len-reserve-base0

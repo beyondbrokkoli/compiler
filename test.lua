@@ -39,15 +39,23 @@
 --
 -- Shift routing: cases are canonical base-0 programs — the default
 -- lane and every lane without --index-base=1 run the file verbatim.
--- test.lua materializes the base-1 spelling (bracket integer literals
--- [k] -> [k+1]; strings, comments, computed indices, negative keys
--- and for headers never move; a trailing `--@` comment holds its
--- line's keys base-exact) and feeds it to lua5.4, luajit and every
--- --index-base=1 lane, so those arbitrate byte-identical programs.
--- The transform sits on the arbitrated side, never the pinned side:
--- a mis-shift shows up as base-0 lanes disagreeing with the Luas —
--- split:?, red. `shift: off` runs the verbatim file everywhere
--- (dialect cases: position-encoding output, sparse-key probes).
+-- test.lua materializes the base-1 spelling under Per-Table Frame
+-- Coherence: bracket integer literals [k] travel to [k+1] (Frame S)
+-- unless a trailing `--@` comment holds that line's literals in
+-- Frame A; dynamic indices [e] stay unshifted (Frame A) unless
+-- parenthesized `[(expr)]` opts that single suffix into Frame S as
+-- `[(expr) + 1]` (a parenthesized decimal literal `[(k)]` stays a
+-- literal and increments in place; combining `--@` and `[(...)]` on
+-- the same line is a config error). Strings, comments, negative keys
+-- and for headers never move. lua5.4, luajit and every
+-- --index-base=1 lane run the materialization, so those arbitrate
+-- byte-identical programs. The transform sits on the arbitrated side,
+-- never the pinned side: a mis-shift shows up as base-0 lanes
+-- disagreeing with the Luas — split:?, red (note: coinciding absent
+-- or equal slots are silent to stdout, so cases using `--@` or
+-- `[(...)]` declare each table's frame in their header comment).
+-- `shift: off` runs the verbatim file everywhere (dialect cases:
+-- position-encoding output, sparse-key probes, Frame-S + `#` tables).
 --
 -- The Lua-side copy: the dialect's sys_alloc_count()/sys_exec_count()
 -- read runtime counters no real Lua has, so the copy the Luas run
@@ -443,19 +451,27 @@ end
 
 -- ---------------------------------------------------------------- shift
 -- shift_up — the base-1 materialization of a canonical base-0 source.
--- Bracket decimal integers [k] become [k+1]: a sequence slot travels
--- with the base. Everything else is program data and never moves —
--- computed indices (a[i], a[i + 1]), constructor value positions,
--- numeric for headers, #, and negative keys ([-1] is a sparse
--- identity, not a slot). Strings (short and long), long comments and
--- line comments are never rewritten; constructor table keys
--- ({ [0] = x }) are brackets like any other and shift.
--- A trailing `--@` line comment holds its line's bracket integers
--- verbatim: base-exact keys — sparse keys, explicit a[0] stores. A
--- hold on a line with no bracket integer is a config error (typo).
+-- Completes the 2x2 frame basis under Per-Table Frame Coherence:
+--   - Bracket decimal integers [k] default to Frame S ([k+1]); a
+--     trailing `--@` line comment holds that line's literal keys in
+--     Frame A ([k]). A hold on a line with no bracket integer is a
+--     config error (typo).
+--   - Dynamic indices [e] default to Frame A ([e]); wrapping the full
+--     bracket interior in balanced parentheses — `[(expr)]` — opts
+--     that single suffix into Frame S (`[(expr) + 1]`), shifting any
+--     nested brackets inside `expr` recursively. A parenthesized
+--     decimal literal `[(k)]` stays a literal (`[(k+1)]`, never
+--     `[(k) + 1]`). Combining `--@` and `[(...)]` on the same line is
+--     a config error.
+-- Strings (short and long), long comments, line comments, negative
+-- keys ([-1] is a sparse identity, not a slot), constructor value
+-- positions, numeric for headers, and `#` never move; constructor
+-- table keys ({ [0] = x }, { [(k)] = x }) are brackets like any other.
 -- The matrix cross-checks the transform by construction: a mis-shift
 -- changes the base-1 spellings, the Luas arbitrate those bytes, and
--- the base-0 lanes then disagree with the consensus — split:? red.
+-- the base-0 lanes then disagree with the consensus — split:? red
+-- (note: coinciding absent/equal slots escape the stdout backstop, so
+-- marked cases declare per-table Frame A / Frame S membership).
 
 -- [k] travels with the base: k+1 in exact decimal — tostring(tonumber)
 -- loses digits past 2^53, so the increment runs on the characters
@@ -487,9 +503,95 @@ local function count_newlines(s, from, to)
   end
 end
 
-local function shift_up(src, name)
+-- scan a short quoted string starting at the opening quote `i`.
+-- Returns next_i, new_line, nil on success, or nil, nil, err on an
+-- unterminated string (the transform refuses to guess past a broken
+-- string; a lexer-error probe case runs shift: off).
+local function scan_quoted_string(src, i, line, name)
+  local q = src:sub(i, i)
+  i = i + 1
+  while true do
+    local d = src:sub(i, i)
+    if d == "" then
+      return nil, nil, name .. ": unterminated string at line " .. line
+    end
+    if d == "\\" then
+      -- a backslash-newline continues the string; \r and \r\n are
+      -- newlines to Lua too
+      local nxt = src:sub(i + 1, i + 1)
+      if nxt == "\n" then
+        line, i = line + 1, i + 2
+      elseif nxt == "\r" and src:sub(i + 2, i + 2) == "\n" then
+        line, i = line + 1, i + 3
+      elseif nxt == "\r" then
+        line, i = line + 1, i + 2
+      else
+        i = i + 2
+      end
+    elseif d == q then
+      return i + 1, line, nil
+    elseif d == "\n" then
+      return nil, nil, name .. ": unterminated string at line " .. line
+    else
+      i = i + 1
+    end
+  end
+end
+
+-- find the `)` matching `(` at `p_open`, skipping nested strings and
+-- comments so parens inside literals (e.g. `t[(f(")"))]`) never break
+-- balance. Returns p_close, close_line, nil; nil, nil, nil if
+-- unbalanced; or nil, nil, err on an unterminated string.
+local function find_matching_paren(src, p_open, line, name)
   local n = #src
-  local i, line = 1, 1
+  local j, depth, cur_line = p_open + 1, 1, line
+  while j <= n do
+    local c = src:sub(j, j)
+    if c == "\n" then
+      cur_line, j = cur_line + 1, j + 1
+    elseif c == "-" and src:sub(j, j + 1) == "--" then
+      local opener = src:match("^--%[=*%[", j)
+      if opener then
+        local closer = "]" .. string.rep("=", #opener - 4) .. "]"
+        local e = src:find(closer, j + #opener, true)
+        local to = e and (e + #closer - 1) or n
+        cur_line = cur_line + count_newlines(src, j, to)
+        j = to + 1
+      else
+        j = src:find("\n", j, true) or (n + 1)
+      end
+    elseif c == '"' or c == "'" then
+      local nxt, nline, err = scan_quoted_string(src, j, cur_line, name)
+      if err then return nil, nil, err end
+      j, cur_line = nxt, nline
+    elseif c == "[" then
+      local opener = src:match("^%[=*%[", j)
+      if opener then
+        local closer = "]" .. string.rep("=", #opener - 2) .. "]"
+        local e = src:find(closer, j + #opener, true)
+        local to = e and (e + #closer - 1) or n
+        cur_line = cur_line + count_newlines(src, j, to)
+        j = to + 1
+      else
+        j = j + 1
+      end
+    elseif c == "(" then
+      depth = depth + 1
+      j = j + 1
+    elseif c == ")" then
+      depth = depth - 1
+      if depth == 0 then return j, cur_line, nil end
+      j = j + 1
+    else
+      j = j + 1
+    end
+  end
+  return nil, nil, nil
+end
+
+local function shift_up_try(src, name, line_offset)
+  local n = #src
+  local i, line = 1, 1 + (line_offset or 0)
   local tokens, holds = {}, {}
   while i <= n do
     local c = src:sub(i, i)
@@ -509,36 +611,9 @@ local function shift_up(src, name)
         i = e
       end
     elseif c == '"' or c == "'" then
-      local q = c
-      i = i + 1
-      while true do
-        local d = src:sub(i, i)
-        -- the transform refuses to guess past a broken string: an
-        -- unterminated quote is a config error naming the line, not a
-        -- silent scan shift (a lexer-error probe case runs shift: off)
-        if d == "" then die(name .. ": unterminated string at line " .. line) end
-        if d == "\\" then
-          -- a backslash-newline continues the string; \r and \r\n are
-          -- newlines to Lua too
-          local nxt = src:sub(i + 1, i + 1)
-          if nxt == "\n" then
-            line, i = line + 1, i + 2
-          elseif nxt == "\r" and src:sub(i + 2, i + 2) == "\n" then
-            line, i = line + 1, i + 3
-          elseif nxt == "\r" then
-            line, i = line + 1, i + 2
-          else
-            i = i + 2
-          end
-        elseif d == q then
-          i = i + 1
-          break
-        elseif d == "\n" then
-          die(name .. ": unterminated string at line " .. line)
-        else
-          i = i + 1
-        end
-      end
+      local nxt, nline, err = scan_quoted_string(src, i, line, name)
+      if err then return nil, err end
+      i, line = nxt, nline
     elseif c == "[" then
       local opener = src:match("^%[=*%[", i)
       if opener then
@@ -551,29 +626,83 @@ local function shift_up(src, name)
         local ws1, digits, ws2 = src:match("^%[(%s*)(%d+)(%s*)%]", i)
         if digits then
           local len = 2 + #ws1 + #digits + #ws2
+          local to = i + len - 1
+          local end_line = line + count_newlines(src, i, to)
           tokens[#tokens + 1] = {
-            from = i, to = i + len - 1, line = line,
+            from = i, to = to, from_line = line, to_line = end_line,
+            kind = "literal",
             repl = "[" .. ws1 .. inc_digits(digits) .. ws2 .. "]",
           }
-          i = i + len
+          line = end_line
+          i = to + 1
         else
-          i = i + 1
+          local pws1 = src:match("^%[(%s*)", i)
+          local p_open = i + 1 + #pws1
+          local matched = false
+          if src:sub(p_open, p_open) == "(" then
+            local open_line = line + count_newlines(src, i, p_open)
+            local p_close, close_line, err = find_matching_paren(src, p_open, open_line, name)
+            if err then return nil, err end
+            if p_close then
+              local pws2, close_br = src:match("^(%s*)(%]?)", p_close + 1)
+              local inner = src:sub(p_open + 1, p_close - 1)
+              if close_br == "]" and not inner:match("^%s*$") then
+                local to = p_close + 1 + #pws2
+                local end_line = close_line + count_newlines(src, p_close, to)
+                local iws1, idigits, iws2 = inner:match("^(%s*)(%d+)(%s*)$")
+                if idigits then
+                  tokens[#tokens + 1] = {
+                    from = i, to = to, from_line = line, to_line = end_line,
+                    kind = "literal",
+                    repl = "[" .. pws1 .. "(" .. iws1 .. inc_digits(idigits)
+                      .. iws2 .. ")" .. pws2 .. "]",
+                  }
+                else
+                  local shifted_inner, serr = shift_up_try(inner, name, open_line - 1)
+                  if not shifted_inner then return nil, serr end
+                  tokens[#tokens + 1] = {
+                    from = i, to = to, from_line = line, to_line = end_line,
+                    kind = "travel",
+                    repl = "[" .. pws1 .. "(" .. shifted_inner .. ") + 1" .. pws2 .. "]",
+                  }
+                end
+                line = end_line
+                i = to + 1
+                matched = true
+              end
+            end
+          end
+          if not matched then i = i + 1 end
         end
       end
     else
       i = i + 1
     end
   end
-  local tokline = {}
-  for _, t in ipairs(tokens) do tokline[t.line] = true end
+  -- contradiction check before dead-hold check: a hold (--@) and a
+  -- travel mark ([(...)]) on the same line issue opposing frame decrees
+  local litline = {}
+  for _, t in ipairs(tokens) do
+    for ln = t.from_line, t.to_line do
+      if t.kind == "travel" and holds[ln] then
+        return nil, name .. ": contradictory hold (--@) and travel mark ([(...)]) on line " .. ln
+      elseif t.kind == "literal" then
+        litline[ln] = true
+      end
+    end
+  end
   for ln in pairs(holds) do
-    if not tokline[ln] then
-      die(name .. ": hold marker (--@) on line " .. ln .. " names no bracket integer")
+    if not litline[ln] then
+      return nil, name .. ": hold marker (--@) on line " .. ln .. " names no bracket integer"
     end
   end
   local out, cur = {}, 1
   for _, t in ipairs(tokens) do
-    if holds[t.line] then
+    local held = false
+    for ln = t.from_line, t.to_line do
+      if holds[ln] then held = true break end
+    end
+    if held then
       out[#out + 1] = src:sub(cur, t.to)
     else
       out[#out + 1] = src:sub(cur, t.from - 1)
@@ -582,7 +711,13 @@ local function shift_up(src, name)
     cur = t.to + 1
   end
   out[#out + 1] = src:sub(cur)
-  return table.concat(out)
+  return table.concat(out), nil
+end
+
+local function shift_up(src, name)
+  local out, err = shift_up_try(src, name)
+  if not out then die(err) end
+  return out
 end
 
 local function write_shifted(src, name)
@@ -640,6 +775,7 @@ end
 -- must fail loud here, not as a mysterious matrix-wide red
 do
   local cases = {
+    -- T0 literal & hold baseline
     { "local r = a[0]\nprint(r[0])\n", "local r = a[1]\nprint(r[1])\n" },
     { 'print("a[0] and [9]")\n', 'print("a[0] and [9]")\n' },
     { "local s = 't[1] .. [2]'\nlocal x = a[0]\n",
@@ -655,12 +791,43 @@ do
     { "local x = a[ 3 ]\n", "local x = a[ 4 ]\n" },
     { "local x = t.x[0]\n", "local x = t.x[1]\n" },
     { "local x = a[99999999999999999999]\n", "local x = a[100000000000000000000]\n" },
+    -- Card S1: per-suffix [(expr)] travel marker
+    { "print(u[a][(b)])\n", "print(u[a][(b) + 1])\n" },
+    { "local x = t[ (b) ]\n", "local x = t[ (b) + 1 ]\n" },
+    { "local x = t[(a + b)]\n", "local x = t[(a + b) + 1]\n" },
+    { "local x = t[(a or 0)]\n", "local x = t[(a or 0) + 1]\n" },
+    { "local x = t[(a + b) * 2]\n", "local x = t[(a + b) * 2]\n" },
+    { "local x = t[(a[0] + b) * 2]\n", "local x = t[(a[1] + b) * 2]\n" },
+    { "local x = t[((a + b) * 2)]\n", "local x = t[((a + b) * 2) + 1]\n" },
+    { "local x = t[(i)][(j)]\n", "local x = t[(i) + 1][(j) + 1]\n" },
+    { "local x = t[(idx[0])]\n", "local x = t[(idx[1]) + 1]\n" },
+    { "local x = t[(idx[(k)])]\n", "local x = t[(idx[(k) + 1]) + 1]\n" },
+    { "local t = { [(k)] = 5 }\n", "local t = { [(k) + 1] = 5 }\n" },
+    { "local x = t[(0)] + t[ ( 3 ) ]\n", "local x = t[(1)] + t[ ( 4 ) ]\n" },
+    { "local x = t[(0)] --@\n", "local x = t[(0)] --@\n" },
+    { 'local x = t[(f(")"))]\n', 'local x = t[(f(")")) + 1]\n' },
+    { "local s = [[(b)]]\nlocal x = u[a][(b)]\n",
+      "local s = [[(b)]]\nlocal x = u[a][(b) + 1]\n" },
   }
   for _, c in ipairs(cases) do
     local got = shift_up(c[1], "shift self-test")
     if got ~= c[2] then
       die("shift self-test failed:\n-- in --\n" .. c[1] .. "-- out --\n" .. got
         .. "-- want --\n" .. c[2])
+    end
+  end
+  local bad = {
+    { "print(u[a][(b)]) --@\n", "contradictory hold" },
+    { "local x = a[0] + u[a][(b)] --@\n", "contradictory hold" },
+    { "local x = u[a][b] --@\n", "names no bracket integer" },
+    { 'local s = "unterminated\n', "unterminated string" },
+  }
+  for _, c in ipairs(bad) do
+    local got, err = shift_up_try(c[1], "shift self-test")
+    if got ~= nil or not (err and err:find(c[2], 1, true)) then
+      die("shift negative self-test failed for:\n" .. c[1]
+        .. "-- expected error matching: " .. c[2]
+        .. "\n-- got: " .. tostring(err or got))
     end
   end
 end

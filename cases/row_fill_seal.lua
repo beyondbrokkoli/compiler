@@ -16,13 +16,21 @@
 -- binding-identity kills (a mid-loop rebind or shadow of the base)
 -- and the conditional-store kill to the border proof — the cell-read
 -- kills stay the len seal's alone (a read observes len, never
--- border). The faces (the outer tables' border and extent faces,
--- plus row-content reads through DYNAMIC keys — the case is a dialect
--- case, shift: off: the verbatim program is the arbitrated spelling
--- on every lane, because the materialization's bracket-literal shift
--- would move the row stores' own keys (r[0] -> r[1]) and compare two
--- different programs; the dynamic spellings read the same slot on
--- every lane and agree with the Luas outright):
+-- border). Frame-Table Declaration (Per-Table Frame Coherence, the
+-- D-shift ruling; Card S2): Frame A — t, u, s, m, w, the five
+-- #-observed tables: every dynamic access unmarked, and t's literal
+-- bound probe holds base-exact with --@ (the twin must probe the
+-- exact bound — a traveled t[9] would probe bound + 1, and the
+-- coinciding-absent blind spot would hide the tear). Frame S — the
+-- inner rows r and s[p], never # observed: their literal row-origin
+-- stores (r[0], r[1], s[p][0]) travel to the base-1 spelling and
+-- exercise true base-1 physical slot 0, and the two colliding dynamic
+-- reads opt into Frame S with the [(b)] travel mark so the twin reads
+-- the traveled slot. The faces (the outer tables' border and extent
+-- faces, plus row-content reads through DYNAMIC keys — the reads are
+-- the literal/dynamic collision the travel mark exists to arbitrate;
+-- every face reads the same slot on every lane and agrees with the
+-- Luas outright):
 -- (1) the ctor-entry row fill — both seals ride; # is the Luas' under
 --     --len=run, the reserved span on the default (the catalogued
 --     len-reserve-base0 law's territory).
@@ -48,7 +56,7 @@ while i < 8 do
     i = i + 1
 end
 print(#t)
-print(t[8] == nil)
+print(t[8] == nil) --@
 local u = {}
 local j = 0
 while j < 4 do
@@ -61,7 +69,7 @@ end
 print(#u)
 local a = 2
 local b = 0
-print(u[a][b])
+print(u[a][(b)])
 local s = {}
 local p = 0
 while p < 6 do
@@ -70,7 +78,7 @@ while p < 6 do
     p = p + 1
 end
 print(#s)
-print(s[a][b])
+print(s[a][(b)])
 local m = {}
 local q = 1
 while q < 6 do

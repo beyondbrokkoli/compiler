@@ -8,6 +8,11 @@
 # shift: off — the shifted spelling (t[4] = 9) opens a Lua border hole
 # (# is implementation-defined on a holed table), so this case is
 # dialect: the verbatim file on every lane, pinned per surface. The
+# D-shift ruling (pack-shift.md) files this under the out-of-reach
+# law §2 Q3(1): a Frame-S literal spelling on a table whose # is
+# observed (Theorem 1 — the border anchor moves under any slot-exact
+# twin, and the Lua border-picker hazard the t[4] hole already
+# measured); shift: off is this class's lawful home. The
 # len-reserve-base0 law closes on --len=run or --index-base=1 (either
 # present → the lanes agree, measured); it applies to exactly the 8
 # base-0+reserve lanes, and the sibling rule pins their stdout to the
