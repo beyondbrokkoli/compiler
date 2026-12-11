@@ -81,6 +81,14 @@
 --     stdout pinned regardless of the run's kind — the companion of
 --     exe: fatal, whose pin grades the stderr message and cannot
 --     grade the lines printed before the fatal)
+--   lib: <file> [flags]                    (Card 41: the two-stage case
+--     shape — <file> is an underscore-prefixed sibling source,
+--     compiled --lib into the lane's work directory before the
+--     case's own build, so the program's ffi.load finds it by its
+--     relative name; one per case, a duplicate is a config error)
+--   liberr: /pat/                          (Card 41: the lib: pre-build's
+--     stderr pinned — the boundary report it prints is the only
+--     surface that shows the arg table's esize)
 --   alm@<lane>: accept | refuse /pat/      (criterion 6: the named
 --   exe@<lane>: agree | out /pat/ | fatal /pat/ | leak   lane's own verdict —
 --     <lane> is one of this case's labels: `default`, a matrix label
@@ -401,8 +409,13 @@ local function is_ice(r)
   return r.code >= 128 or r.err:find("panicked at", 1, true) ~= nil
 end
 
-local function alm_check(src, flags)
-  local r = exec(ROOT, alm_cmd(flags) .. " " .. shq(src))
+local function alm_check(src, flags, libspec)
+  -- Card 41: a lib: case is exe-mode — the rig builds it --exe and
+  -- its program may ffi.load — so the check rides --exe too (the ffi
+  -- gate reads the mode; the default is lib, where ffi.load refuses).
+  local cmd = alm_cmd(flags)
+  if libspec then cmd = cmd .. " --exe" end
+  local r = exec(ROOT, cmd .. " " .. shq(src))
   if r.code == 0 then return { kind = "accept" } end
   -- a hang is its own verdict too: timeout's own exit code, named
   -- before the refusal path can swallow it as a message-less refusal
@@ -416,8 +429,27 @@ local function alm_check(src, flags)
   return { kind = "refuse", err = r.err }
 end
 
-local function alm_run(src, flags, dir)
+local function alm_run(src, flags, dir, libspec)
   os.execute("mkdir -p " .. shq(dir))
+  -- Card 41: the lib: pre-build — the case's sibling module compiles
+  -- --lib into the lane's work directory first, so the program's
+  -- ffi.load finds it by its relative name (the runtime's ./ prefix
+  -- resolves against the lane dir the exe runs in). A failure here is
+  -- the lane's bfail, exactly like the case's own build failing; the
+  -- boundary report the build prints on stderr is the liberr pin's
+  -- subject and rides every run verdict.
+  local liberr = nil
+  if libspec then
+    local out = libspec.file:gsub("%.lua$", ".so")
+    local lb = exec(dir, alm_cmd(libspec.flags)
+      .. " -o " .. shq(out) .. " --lib " .. shq(CASES .. "/" .. libspec.file))
+    if lb.code ~= 0 then
+      if lb.code == 124 then return { kind = "timeout", err = lb.err, code = lb.code } end
+      if is_ice(lb) then return { kind = "ice", err = lb.err, code = lb.code } end
+      return { kind = "bfail", err = lb.err, code = lb.code }
+    end
+    liberr = lb.err
+  end
   local rb = exec(dir, alm_cmd(flags) .. " -o a --exe " .. shq(src))
   -- the build phase is the compiler too: a panic or a hang during
   -- --exe is the same ice/timeout verdict (reported "during build"),
@@ -438,19 +470,19 @@ local function alm_run(src, flags, dir)
   -- not be pinned while the marker law knew one spelling.
   if rr.err:find("alm fatal:", 1, true)
     or rr.err:find("alm runtime error:", 1, true) then
-    return { kind = "fatal", out = rr.out, err = rr.err, code = rr.code }
+    return { kind = "fatal", out = rr.out, err = rr.err, code = rr.code, liberr = liberr }
   end
   if rr.err:find("alm leak error", 1, true) then
-    return { kind = "leak", out = rr.out, err = rr.err, code = rr.code }
+    return { kind = "leak", out = rr.out, err = rr.err, code = rr.code, liberr = liberr }
   end
-  if rr.code == 124 then return { kind = "timeout", out = rr.out, err = rr.err, code = rr.code } end
-  if rr.code >= 128 then return { kind = "crash", out = rr.out, err = rr.err, code = rr.code } end
+  if rr.code == 124 then return { kind = "timeout", out = rr.out, err = rr.err, code = rr.code, liberr = liberr } end
+  if rr.code >= 128 then return { kind = "crash", out = rr.out, err = rr.err, code = rr.code, liberr = liberr } end
   -- a clean-stderr nonzero exit is its own verdict (efail): the
   -- runtime's contract is exit 0 on success and stderr markers for
   -- fatal/leak, and an unexplained code must not grade as ran — the old
   -- shape could ride the out pins to agree, green
-  if rr.code ~= 0 then return { kind = "efail", out = rr.out, err = rr.err, code = rr.code } end
-  return { kind = "ran", out = rr.out, err = rr.err }
+  if rr.code ~= 0 then return { kind = "efail", out = rr.out, err = rr.err, code = rr.code, liberr = liberr } end
+  return { kind = "ran", out = rr.out, err = rr.err, liberr = liberr }
 end
 
 local function interp(bin, src)
@@ -1235,6 +1267,49 @@ local function load_want(name)
         p = decode_out_pattern(p)
         pin_pattern(name, ln, p)
         w.stdout = { kind = "out", pat = p }
+      elseif key == "lib" then
+        -- Card 41: the two-stage case shape. <file> is an
+        -- underscore-prefixed sibling source — invisible to discovery
+        -- by construction — compiled --lib into the lane's work
+        -- directory before the case's own build. The optional flags
+        -- are raw tokens: a --flag=value or a --compat=X preset.
+        local file, flagspec = rest:match("^(%S+)%s*(.-)$")
+        if not file then bad() end
+        if file:sub(1, 1) ~= "_" then
+          die(name .. ".want line " .. ln .. ": lib: '" .. file
+            .. "' does not start with '_' — the sibling would be discovered as a case")
+        end
+        if file:sub(-4) ~= ".lua" then
+          die(name .. ".want line " .. ln .. ": lib: '" .. file .. "' does not end .lua")
+        end
+        local lf = io.open(CASES .. "/" .. file, "r")
+        if not lf then
+          die(name .. ".want line " .. ln .. ": lib: '" .. file .. "' does not exist")
+        end
+        lf:close()
+        local lflags = {}
+        if flagspec ~= "" then
+          for tok in flagspec:gmatch("%S+") do
+            if not PRESET_IMPLIED[tok] and not tok:match("^%-%-([%w%-]+)=(.+)$") then
+              die(name .. ".want line " .. ln .. ": bad lib: flag '" .. tok
+                .. "' — expected --flag=value or a --compat=X preset")
+            end
+            lflags[#lflags + 1] = tok
+          end
+        end
+        w.lib = { file = file, flags = lflags }
+      elseif key == "liberr" then
+        -- Card 41: the pre-build's stderr pinned. The boundary report
+        -- ([alm host] boundary: …) prints on the --lib build and is
+        -- the only surface that shows the arg table's esize; ASLR
+        -- pointers live in the cell decode, so the pattern pins the
+        -- stable header.
+        local p = rest:match("^/(.*)/$")
+        if not p then bad() end
+        if p == "" then die(name .. ".want line " .. ln
+          .. ": empty liberr pattern — it would match anything") end
+        pin_pattern(name, ln, p)
+        w.liberr = p
       elseif key == "lua54" or key == "luajit" then
         local slot = key == "lua54" and "l54" or "ljit"
         if rest == "runs" then w[slot] = "runs"
@@ -1281,6 +1356,9 @@ local function load_want(name)
   if w.split_id and w.split_at["default"] then
     die(name .. ".want: duplicate default split (both split: and split@default:)")
   end
+  if w.liberr and not w.lib then
+    die(name .. ".want: liberr: names no lib: pre-build to grade")
+  end
   for sel, sid in pairs(w.split_at) do
     if sel ~= "default" and sid ~= "?" then
       local ep = w.exe_at[sel]
@@ -1323,7 +1401,7 @@ local function verdict_of(check, run, pair, surface, check_only, pinned, lane_pi
   return "split:?"
 end
 
-local function observe(name, src, arb, luaarb, lanes, check_only, pinned, pinned_at)
+local function observe(name, src, arb, luaarb, lanes, check_only, pinned, pinned_at, libspec)
   ensure_scratch()
   -- the workdir is PID-scoped and wiped at the start of every observe;
   -- whether it survives the case is the caller's law (a red case keeps
@@ -1364,10 +1442,10 @@ local function observe(name, src, arb, luaarb, lanes, check_only, pinned, pinned
   for ci, combo in ipairs(lanes) do
     local surface = lane_surface(combo)
     local lsrc = surface["--index-base=1"] and arb or src
-    local check = alm_check(lsrc, combo.flags)
+    local check = alm_check(lsrc, combo.flags, libspec)
     local run
     if check.kind == "accept" and not check_only then
-      run = alm_run(lsrc, combo.flags, workdir .. "/" .. ci)
+      run = alm_run(lsrc, combo.flags, workdir .. "/" .. ci, libspec)
     end
     details[ci] = { combo = combo, surface = surface, check = check, run = run }
   end
@@ -1457,9 +1535,9 @@ local function judge(want, obs, check_only, add, note)
 
   if check_only then
     if want.exe or want.pair or want.split_id or want.stable == "agree"
-      or want.stdout
+      or want.stdout or want.liberr
       or next(want.alm_at) or next(want.exe_at) or next(want.split_at) then
-      note("check-only: exe/pair/split/agree/stdout/@-lane pins were not verified this run")
+      note("check-only: exe/pair/split/agree/stdout/liberr/@-lane pins were not verified this run")
     end
     return
   end
@@ -1506,6 +1584,18 @@ local function judge(want, obs, check_only, add, note)
         .. tostring(d.check.kind) .. ")")
     elseif not d.run.out:find(want.stdout.pat, 1, false) then
       add("stdout: out /" .. want.stdout.pat .. "/ — stdout was:\n" .. d.run.out)
+    end
+  end
+
+  -- Card 41: the lib pre-build's stderr — the boundary report is the
+  -- only surface that prints the arg table's esize, and it prints on
+  -- the --lib build of the case's resident module
+  if want.liberr then
+    if not d.run or d.run.liberr == nil then
+      add("liberr: /" .. want.liberr .. "/ — the default lane did not run its lib pre-build ("
+        .. tostring(d.check.kind) .. ")")
+    elseif not d.run.liberr:find(want.liberr, 1, false) then
+      add("liberr: /" .. want.liberr .. "/ — the lib build's stderr was:\n" .. d.run.liberr)
     end
   end
 
@@ -1742,7 +1832,8 @@ local function freeze_text(src, want_path, want, no_shift)
   local shifton = (not want or want.shift ~= "off") and not no_shift
   local arb = shifton and write_shifted(src, "__freeze") or src
   local luaarb = luaarb_for(arb, src, shifton, "__freeze")
-  local obs = observe("__freeze", src, arb, luaarb, combos("off"), false, nil)
+  local obs = observe("__freeze", src, arb, luaarb, combos("off"), false, nil, nil,
+    want and want.lib or nil)
   local d = obs.details[1]
   local w = {}
   -- record the mode observed: a re-freeze of a dialect case must not
@@ -2089,7 +2180,7 @@ for _, n in ipairs(names) do
     end
   end
   local obs = observe(n, src, arb, luaarb, lanedef, check_only, pinned,
-    want and want.split_at or nil)
+    want and want.split_at or nil, want and want.lib or nil)
   lanes_total = lanes_total + #obs.details
 
   local problems, notes = {}, {}
