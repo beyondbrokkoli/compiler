@@ -67,22 +67,7 @@ impl Checker {
                     d.signature = Some(arg_tys.clone());
                 }
             }
-            Some(fixed) => {
-                for (i, (f, a)) in fixed.iter().zip(arg_tys.iter()).enumerate() {
-                    let both_closures = matches!(lat.resolve(f), Ty::Closure(_))
-                        && matches!(lat.resolve(a), Ty::Closure(_));
-                    if both_closures || lat.unify(f, a).is_ok() {
-                        continue;
-                    }
-                    let want = type_name(&lat.resolve(f));
-                    let got = type_name(&lat.resolve(a));
-                    return Err(Diagnostic::ty(format!(
-                        "argument {} of '{name}' is {got} where \
-                                 the first call fixed {want} — calls are monomorphic",
-                        i + 1
-                    )));
-                }
-            }
+            Some(fixed) => enforce_monomorphic(lat, name, fixed, &arg_tys)?,
         }
 
         let body = def.body();
@@ -220,4 +205,36 @@ impl Checker {
         let _ = callee;
         Ok(ret)
     }
+}
+
+/// The signature pin (Card 39): the first call fixes a callee's
+/// parameter types and every later call must unify with it — calls
+/// are monomorphic. Expansion clones the body keeping NodeIds, so
+/// every NodeId-keyed fact computed inside a callee is shared by all
+/// instances, and this pin is what keeps every instance ruling those
+/// facts the same way. The families riding it (and the ledger's
+/// other prop, call-arg escape) are enumerated in facts.rs's
+/// monomorphism ledger — a future relaxation is this one function,
+/// and it rekeys that ledger.
+fn enforce_monomorphic(
+    lat: &mut UnknownStore,
+    name: &str,
+    fixed: &[Ty],
+    arg_tys: &[Ty],
+) -> Result<(), Diagnostic> {
+    for (i, (f, a)) in fixed.iter().zip(arg_tys.iter()).enumerate() {
+        let both_closures =
+            matches!(lat.resolve(f), Ty::Closure(_)) && matches!(lat.resolve(a), Ty::Closure(_));
+        if both_closures || lat.unify(f, a).is_ok() {
+            continue;
+        }
+        let want = type_name(&lat.resolve(f));
+        let got = type_name(&lat.resolve(a));
+        return Err(Diagnostic::ty(format!(
+            "argument {} of '{name}' is {got} where \
+                     the first call fixed {want} — calls are monomorphic",
+            i + 1
+        )));
+    }
+    Ok(())
 }

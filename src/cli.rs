@@ -65,7 +65,13 @@ a scalar mix refuses as 'adopts a dynamic Any value — pass
 --dynamic=any'. A site that later escalates to a Conflict reports the
 Conflict, not the dynamic tax, and the boundary 'arg' table stays Any
 on every surface. The compat presets imply --dynamic=any; an explicit
---dynamic=minimal beside one refuses.";
+--dynamic=minimal beside one refuses.
+
+--debug and --verbose are build-stage flags, read by the -o link step
+only: --debug links at -O0 with frame pointers kept and inlining off
+(the surface laws and the runtime are untouched), --verbose lets the
+linker's own output through to the terminal. A check or a dump parses
+and ignores them.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DumpKind {

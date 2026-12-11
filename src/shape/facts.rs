@@ -255,6 +255,36 @@ pub struct ShapeFacts {
     pub arm_do_exit_frees: BTreeMap<(NodeId, u8), Vec<ArmFreeEntry>>,
     pub arm_root_exit_frees: Vec<ArmFreeEntry>,
     pub move_poisons: BTreeMap<NodeId, BTreeSet<String>>,
+    // THE MONOMORPHISM LEDGER (Card 39): a fact in this struct keyed
+    // by a bare NodeId about a callee's body is shared by every
+    // instance of that callee — expansion clones the body keeping
+    // NodeIds — and is instance-safe only while one of two props
+    // holds.
+    //   (i) CALL-ARG ESCAPE: note_nil_escape (analyzer/nil.rs) kills
+    //       every absence proof on a table passed into a call, so a
+    //       callee's parameter reads never resolve a caller site nor
+    //       prove absence.
+    //   (ii) THE SIGNATURE PIN: enforce_monomorphic
+    //       (checker/expand_call.rs) refuses an argument whose type
+    //       differs from the first call's, so a callee body's
+    //       parameter types are single-valued and every instance
+    //       rules every type-dependent fact the same way. The refusal
+    //       is pinned by cases/mono_call_refuse; the escape by
+    //       cases/mono_call_arg_escape.
+    // The families and the prop each rides:
+    //   fast_stores, seal_plans — (ii): the lane's verdicts are
+    //     value-kind and entry-constant facts about parameter bases.
+    //   nil_reads — (i): its own KEYING INVARIANT below.
+    //   eq_folds — (i) + (ii): its own KEYING NOTE below.
+    //   trap_reads, trap_store_reads, probe_reads, guarded_eq_reads,
+    //     box_exit_reads, two_probe_eqs — (ii) for the record gate (a
+    //     parameter's key/elem faces are signature-fixed, so every
+    //     instance records the same nodes) and (i) because each
+    //     evaluation subtracts nil_reads, whose soundness is (i).
+    // Rekey a family to (InstanceId, NodeId) at the same moment the
+    // prop it rides relaxes — the relaxation is the one obvious edit
+    // at enforce_monomorphic, and the rekey is its companion (Q15
+    // stands: no rekeying today).
     pub fast_stores: BTreeMap<NodeId, FastStoreElig>,
     pub reserve_plans: BTreeMap<NodeId, ReservePlan>,
     pub seal_plans: BTreeMap<NodeId, BTreeMap<String, SealPlan>>,

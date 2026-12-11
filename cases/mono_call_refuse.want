@@ -1,0 +1,5 @@
+alm: refuse /calls are monomorphic/
+stable: refuse
+pair: agree
+lua54: out /^1/
+luajit: out /^1/
