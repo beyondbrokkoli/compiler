@@ -22,9 +22,9 @@
 -- control is a const-key PRESENT read and rides the same diamond:
 -- Present is not a tracked tier, so no compile-time fold exists to
 -- replace the call — the runtime answer is the arbiter. The in-span
--- hole residual rides here verbatim from Card 16 (j = 100 probes past
--- the span and answers absent; j = 5 stays silent-PRESENT — F2; do not
--- fix here). The operand order is the same face from the other side
+-- hole residual this row carried retired with Card 34's
+-- contiguous-write law (a jump write parks; a predicate-present cell
+-- is always written). The operand order is the same face from the other side
 -- (0 == t[j] records the read the same way). The default lane keeps
 -- the zero-render law (the comparison consumes the rendered zero — the
 -- catalogued zero-render-absent split, the same divergence

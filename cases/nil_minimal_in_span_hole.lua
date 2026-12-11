@@ -26,10 +26,13 @@
 --   print(b[k])     — the Table<Bool> tail face: the read misses and
 --                     the absent path renders nil (was: the zeroed
 --                     byte, false). The Luas say nil; alm agrees now.
--- What remains of the hole is the INTERIOR dense gap (t[0] = 1;
--- t[5] = 2 leaves keys 1..4) — the `in-span-hole` law's narrowed
--- territory, idle in this corpus: no case exhibits one under the
--- narrowed predicate. On --nil=zero the absent faces render zero
+-- What remains of the hole is NOTHING since Card 34 (D3-rulings.md,
+-- the contiguous-write law): a jump write parks instead of advancing
+-- len, so the interior dense gap is unconstructible on every surface —
+-- the `in-span-hole` law retired with its territory (this case's
+-- tables never jump-write, so its faces are unchanged; the law's one
+-- corpus exhibit, fill_span_seal's stride face, closed in the same
+-- commit). On --nil=zero the absent faces still render zero
 -- (lines 1, 2, 5) and false (line 6) under the zero-render-absent law
 -- — the anchored full-shape pin locks all six lines against drift
 -- under the single pardon this case carries (the lead's grant, moved

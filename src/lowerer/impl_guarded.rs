@@ -358,9 +358,12 @@ impl<'a> IrLowerer<'a> {
     /// absent path does. ZERO new IR variants, ZERO new runtime
     /// symbols. The obj and key lower BEFORE this helper (the caller
     /// owns the eager contract); the diamond itself mints constants
-    /// only. The in-span hole is untouched: a never-written Any cell
-    /// is the zero word, not the nil tag — the hole stays invisible to
-    /// any value test (Q4's law stands).
+    /// only. The in-span hole retired with Card 34's contiguous-write
+    /// law (a jump write parks, so a predicate-present cell is always
+    /// a stored span cell or a parked map entry — the "never-written
+    /// cell is the zero word" residue is unconstructible; a parked
+    /// Table<Any> entry carries its stored NaN64 lane, tag included,
+    /// and this diamond's tag check answers it).
     pub(super) fn lower_nil_tag_probe(
         &mut self,
         t_reg: Reg<Ptr>,

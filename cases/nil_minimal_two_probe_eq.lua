@@ -25,9 +25,9 @@
 -- false, the present cells compare unequal). t[j] == t[j] is the
 -- identity control: the tree answers it true on every shape (same
 -- pair, same state — parity holds, nil == nil, v == v). The in-span
--- hole residual rides here verbatim from Card 16 (j = 100 probes past
--- the span and answers absent; a hole INSIDE the span answers PRESENT
--- — F2; do not fix here). A present Table<Any> cell can hold the nil
+-- hole residual this row carried retired with Card 34's
+-- contiguous-write law (a jump write parks; a predicate-present cell
+-- is always written). A present Table<Any> cell can hold the nil
 -- VALUE (ALM_ANY_NIL) — the probe's own pre-existing residual class,
 -- the presence answer is the arbiter there too (recorded, not
 -- widened). The default lane keeps the zero-render law (the

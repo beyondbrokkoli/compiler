@@ -156,6 +156,16 @@ struct LaneSink<'a> {
 struct LaneClaims {
     shapes: BTreeSet<KeyShape>,
     minted: Vec<(NodeId, i64)>,
+    // The claim's key-offset fact — the max k_phys this claim's stores
+    // carried while their shapes stayed coherent. It feeds the reserve
+    // envelope's widened bound (the loop's `key_offset`), which speaks
+    // the LOOP's key range, not the fast arm's fate: a store that
+    // declines under the D3 Q4 predicate still keys the envelope (the
+    // pre-card mint set the offset, and the reserve's stamp — the `#`
+    // face under Reserve policy — is pinned to that arithmetic). Only
+    // an INCOHERENT claim retracts it (a collapse, a late guard
+    // assignment, a wrong-guard store — the poisons below).
+    offset_k: Option<i64>,
     poisoned: bool,
 }
 
@@ -232,13 +242,14 @@ impl Analyzer {
         }
         let mut key_offsets: BTreeMap<NodeId, Option<i64>> = BTreeMap::new();
         for ((loop_id, _), rec) in &sink.claims {
-            if rec.poisoned {
-                continue;
-            }
-            for (_, k) in &rec.minted {
+            // D3: the offset rides the claim's key shape (`offset_k`),
+            // which survives the Q4 step decline — the reserve
+            // envelope's widened bound speaks the loop's stores, not
+            // the fast arm's fate. Collapsed claims retracted it.
+            if let Some(k) = rec.offset_k {
                 let entry = key_offsets.entry(*loop_id).or_insert(None);
-                if entry.is_none_or(|current| *k > current) {
-                    *entry = Some(*k);
+                if entry.is_none_or(|current| k > current) {
+                    *entry = Some(k);
                 }
             }
         }
@@ -365,6 +376,33 @@ impl Analyzer {
             let Some(step) = sink.steps.get(loop_id).copied().flatten() else {
                 continue;
             };
+            // D3 Q4 conjunct 2, belt on the seal itself: only a unit
+            // ascending step's extent formula lands on the written
+            // frontier; a stride's `guard_final + (k + 1 - step)` stamps
+            // past the skipped slots. (The frame pop already poisoned
+            // non-unit-step claims — this is the seal's own guard.)
+            if step != 1 {
+                continue;
+            }
+            // D3 Q4 conjunct 1, belt on the seal: the claim's first key
+            // must land on physical zero, or the extent stamps past the
+            // unwritten prefix below it. (The mint enforced this —
+            // the belt keeps the seal honest on its own facts.)
+            let starts_at_zero = self
+                .layout
+                .reserve_plans
+                .get(loop_id)
+                .and_then(|p| p.entry_lb)
+                .is_some_and(|lb| {
+                    !rec.minted.is_empty()
+                        && rec
+                            .minted
+                            .iter()
+                            .all(|(_, k)| lb.checked_add(*k) == Some(0))
+                });
+            if !starts_at_zero {
+                continue;
+            }
             let Some(&(_, k)) = rec.minted.first() else {
                 continue;
             };
@@ -391,9 +429,36 @@ impl LaneSink<'_> {
             return;
         }
         let dead = std::mem::take(&mut rec.minted);
+        rec.offset_k = None;
         rec.poisoned = true;
         for (stmt_id, _) in dead {
             self.fast.remove(&stmt_id);
+        }
+    }
+
+    // D3 Q4 conjunct 2: the loop's step verdict is not unit — the
+    // claim's fast stores decline (the in-arm maintenance and the
+    // seal's extent would advance `len` past the slots the skipped
+    // iterations left unwritten), but the claim is COHERENT: its key
+    // shape survives, so `offset_k` stays and the reserve envelope
+    // keeps today's arithmetic. Unlike `poison` this is not a
+    // collapse — the stores ride the checked lane, where the park
+    // rule keeps them exact.
+    fn decline_step(&mut self, loop_id: NodeId) {
+        let bases: Vec<String> = self
+            .claims
+            .keys()
+            .filter(|(l, _)| *l == loop_id)
+            .map(|(_, b)| b.clone())
+            .collect();
+        for base in bases {
+            let Some(rec) = self.claims.get_mut(&(loop_id, base)) else {
+                continue;
+            };
+            let dead = std::mem::take(&mut rec.minted);
+            for (stmt_id, _) in dead {
+                self.fast.remove(&stmt_id);
+            }
         }
     }
 
@@ -638,10 +703,22 @@ fn scan_stmt(
             sink.loop_depth -= 1;
             if pushed {
                 let frame = frames.pop().expect("pushed implies a frame");
-                sink.steps.insert(
-                    frame.loop_id,
-                    if frame.step_broken { None } else { frame.step },
-                );
+                let step = if frame.step_broken { None } else { frame.step };
+                sink.steps.insert(frame.loop_id, step);
+                // D3 Q4 conjunct 2: a claim whose loop does not advance
+                // by unit steps cannot mint fast stores — the in-arm
+                // maintenance and the exit seal both advance `len` past
+                // the slots the skipped iterations left unwritten (the
+                // seal's extent arithmetic `guard_final + (k + 1 -
+                // step)` is general, so a sealed stride claim stamped
+                // the hole itself). Every claim of this loop declines;
+                // its stores ride the checked lane, where the park
+                // rule keeps them exact — and the claim's key shape
+                // survives for the reserve envelope (`decline_step`
+                // keeps `offset_k`).
+                if step != Some(1) {
+                    sink.decline_step(frame.loop_id);
+                }
                 sink.completed.push((
                     plan_guard.expect("pushed implies a guard"),
                     stmt.id(),
@@ -758,8 +835,30 @@ fn claim_store(
             Sighting::FallThrough => {}
         }
         let first = frame.entry_const.or(frame.entry_lb);
+        // The pre-card admission gate stays the offset-recording gate:
+        // a store whose first key lands in-range spoke the reserve
+        // envelope's key range whenever it minted, and it still does
+        // under the Q4 declines below (the envelope speaks the loop's
+        // stores, not the fast arm's fate). A store whose first key is
+        // out of range never minted and never spoke — `t` at base-1 in
+        // len_run_border (first key physical -1) keeps its plain
+        // reserve.
         let admitted = matches!(first, Some(c) if c.checked_add(k_phys).is_some_and(|v| v >= 0));
         if !admitted {
+            continue;
+        }
+        // D3 Q4 conjunct 1: the claim's first key must land on
+        // physical ZERO for the fast arm. A fill starting above it
+        // appends over (or parks below) an entry `len` the lattice
+        // cannot see, and the fast arm's maintenance — or the exit
+        // seal — would stamp `len` past the unwritten prefix (the
+        // hole the contiguous-write law removed).
+        let starts_at_zero = matches!(first, Some(c) if c.checked_add(k_phys) == Some(0));
+        let route_pre_header = matches!(obj, Expr::Identifier { .. })
+            && frame.pre_header.contains(base)
+            && !frame.shadowed.contains(base);
+        let route_nested = frame.nested.contains(base) && matches!(obj, Expr::Identifier { .. });
+        if !route_pre_header && !route_nested {
             continue;
         }
         if row_kind && sink.row_stored.contains(base) {
@@ -768,20 +867,38 @@ fn claim_store(
         if row_kind && sink.loop_depth != 1 {
             continue;
         }
-        if matches!(obj, Expr::Identifier { .. })
-            && frame.pre_header.contains(base)
-            && !frame.shadowed.contains(base)
         {
-            // Card 29: a store minted under an if or a nested loop is
-            // not the unconditional write the exit seal can account
-            // for — the claim keeps its fast stores but loses the
-            // seal, so the arm keeps the in-store extent maintenance.
+            // The key-offset fact records for every store the
+            // pre-card code would have minted — mint, Q4 decline, all
+            // the same (the collapse retracts; see LaneClaims). The
+            // row-kind declines above predate the card and never
+            // minted, so they never spoke.
+            if let Some(rec) = sink.claims.get_mut(&(frame.loop_id, base.clone())) {
+                let maxed = rec.offset_k.is_none_or(|current| k_phys > current);
+                if maxed {
+                    rec.offset_k = Some(k_phys);
+                }
+            }
+        }
+        if route_pre_header {
+            // D3 Q4 conjunct 3: a store minted under an if (or any
+            // deeper control flow) does not execute every iteration —
+            // its fast-mint maintenance would advance `len` past the
+            // slots its skipped iterations left unwritten. The store
+            // declines to the checked lane (set_core parks its jumps
+            // and keeps every answer exact); the seal and border
+            // ledgers keep their kills, since the claim's extent
+            // story is dead either way.
             if cond != frame.cond_base {
                 sink.seal_kills.insert((frame.loop_id, base.clone()));
                 // Card 32: a store under control flow breaks the
                 // contiguity the border law stands on — the border
                 // proof dies with the len seal's kill.
                 sink.border_kills.insert((frame.loop_id, base.clone()));
+                return;
+            }
+            if !starts_at_zero {
+                return;
             }
             sink.fast.insert(
                 stmt_id,
@@ -801,22 +918,14 @@ fn claim_store(
             return;
         }
         if frame.nested.contains(base) && matches!(obj, Expr::Identifier { .. }) {
-            sink.fast.insert(
-                stmt_id,
-                FastStoreElig {
-                    loop_id: frame.loop_id,
-                    table: base.clone(),
-                    key: shape,
-                    row_reserve: true,
-                },
-            );
-            if let Some(rec) = sink.claims.get_mut(&(frame.loop_id, base.clone())) {
-                rec.minted.push((stmt_id, k_phys));
-            }
-            if row_kind {
-                sink.row_stored.insert(base.clone());
-            }
-            return;
+            // D3 Q4: the nested route's stores execute under the INNER
+            // loop's control flow, whose executedness the lattice
+            // cannot see — a skipped outer iteration's inner run would
+            // leave the next outer-key store jumping past unwritten
+            // slots. The route declines entirely until a card proves
+            // the inner executedness; its stores ride the checked
+            // lane, where the park rule keeps them exact.
+            continue;
         }
     }
     if row_kind && matches!(obj, Expr::Identifier { .. }) {

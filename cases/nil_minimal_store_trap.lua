@@ -22,8 +22,8 @@
 -- the pair agrees and no oracle is needed; the toggle lane is pinned
 -- by its own pins (criterion 6's machinery). The trap's universe
 -- rides verbatim from Card 16 (the design's own len predicate against
--- the physical span; in-span holes stay silent, A1 F2; sparse-mode
--- tables are exact). Only the DIRECT RHS records: t[0] = f(t[j]) is a
+-- the written extent — presence-exact since Card 34's contiguous-write
+-- law; sparse-mode tables are exact). Only the DIRECT RHS records: t[0] = f(t[j]) is a
 -- Call (f(nil) is legal Lua), t[0] = -t[j] rides the unary face's own
 -- record (Card 18 — the arith wording fires, Lua-exact for -nil, and
 -- the store never lands). Field stays out everywhere (the str lane);

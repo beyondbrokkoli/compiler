@@ -21,10 +21,11 @@
 -- presence call: Present is not a tracked tier (no Must-Write proof
 -- exists to fold from), so the runtime answer is the arbiter —
 -- has(t, 0) = 1, `== nil` false, exactly what the Luas' shifted t[1]
--- answers. The in-span hole residual rides here verbatim from Card
--- 16: j = 100 probes past the span and answers absent, but j = 5
--- stays silent-PRESENT (F2 — a never-written cell and a written zero
--- are bit-identical; the dense blind spot is bounded by the amortized
+-- answers. The in-span hole residual this row carried retired with
+-- Card 34's contiguous-write law (a jump write parks instead of
+-- advancing len, so a predicate-present cell is always written — the
+-- dense blind spot is gone from the runtime's predicate; F2's residue
+-- lives only in the compile-time proofs' blind spots, bounded by the amortized
 -- span; the border is the contiguous-prefix law, not a presence
 -- bound) — do not fix here. Sparse-mode tables are exact (a map miss
 -- IS absence). Two Indeterminate reads compared to each other

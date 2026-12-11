@@ -3,20 +3,20 @@
 # and `cap` the allocated capacity, so the growth tail ({7, 11}
 # amortizes cap to 8, span_len stays 2) and the reserve hole answer
 # ABSENT now — the six faces moved to `nil nil false true nil nil` and
-# the default lane AGREES with the Luas outright (the case's old
-# default split died with the tail; the in-span-hole law narrows to
-# interior dense gaps only and goes idle — no corpus case exhibits one
-# under the narrowed predicate). The --nil=zero lane still diverges on
-# the absent faces: lines 1, 2, 5 render 0 and line 6 renders false
-# where the Luas say nil — the zero-render law's jurisdiction now that
-# the hole's is gone (D2 §3: "the zero-render law under --nil=zero");
-# line 3's absent path bakes nil == 0's false and line 4's two-probe
-# both-absent bakes nil == nil's true, both agreeing with the Luas. The
-# anchored full-shape pin locks all six lines against drift under the
-# single zero-render-absent pardon this case carries (the Card 22
-# Anchor Law's named customer). The base-1 twin is byte-identical
-# (measured): t[4] shifts to t[5] and maps to the same internal slot,
-# the loop constant never moves, and the absent answer is
+# the default lane AGREES with the Luas outright. RETIRED at Card 34
+# (D3-rulings.md): the contiguous-write law parks every jump write, so
+# the interior dense gap this law named is UNCONSTRUCTIBLE on every
+# surface — the catalog entry retired with it (the rig's polarity guard
+# re-anchored on int-flt-cross-tag), and the law's one corpus exhibit
+# (fill_span_seal's stride face) closed in the same commit. This case's
+# faces are unchanged — its tables never jump-write — and the
+# split@nil=zero pin keeps the zero-render law's jurisdiction over the
+# absent faces (lines 1, 2, 5 render 0 and line 6 renders false where
+# the Luas say nil). The anchored full-shape pin locks all six lines
+# against drift under the single zero-render-absent pardon this case
+# carries (the Card 22 Anchor Law's named customer). The base-1 twin is
+# byte-identical (measured): t[4] shifts to t[5] and maps to the same
+# internal slot, the loop constant never moves, and the absent answer is
 # slot-independent — shift: on is the clean shape.
 alm: accept
 exe: out /^nil%s+nil%s+false%s+true%s+nil%s+nil/

@@ -131,18 +131,15 @@ macro_rules! alm_fatal {
 }
 pub(crate) use alm_fatal;
 
-// The visibility lane (ALM_DBG=1): the in-span hole's observation
-// probe — the compiler-side twin of src/debug.rs's alm_dbgln!. F2
-// makes a never-written cell and a written zero bit-identical, so no
-// value test for nil exists — but an interior dense gap is locatable
-// from the header: a dense load with key >= border && key < span_len
-// landed beyond the contiguous prefix, the residual class the
-// `in-span-hole` dialect law names (D1-rulings.md Q4; narrowed by
-// Card 28's cap/span_len split — the growth tail and the reserve hole
-// answer ABSENT now, so this line fires on interior gaps only, and
-// only where the border trails the written extent, i.e. under Run).
-// Zero cost off; the line was the decision input Card 26's
-// exact_grow_probe gated on.
+// The visibility lane (ALM_DBG=1): the compiler-side twin of
+// src/debug.rs's alm_dbgln!. Its `[grow]` lines (vm.rs's span_grow)
+// are Card 26's growth receipts — the decision input exact_grow_probe
+// gated on. The `[hole]` line that rode this macro until Card 34 (a
+// dense load with key >= border && key < span_len, the in-span hole's
+// observation probe) retired with the hole itself: under the
+// contiguous-write law (D3-rulings.md) every cell in `[0, len)` is
+// written, so a span hit beyond the border measures only Run-prefix
+// lag, never a hole. Zero cost off.
 macro_rules! alm_dbgln {
     ($($arg:tt)*) => {
         if dbg_enabled() {

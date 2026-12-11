@@ -354,8 +354,10 @@ pub struct ShapeFacts {
     // the destination cell and corrupt its border — the Luas store nil
     // here, the fake zero persists). Runtime-arbitrated like the trap
     // row: the trap fires exactly where the plain get would zero-fill,
-    // so no present cell ever traps; the in-span holes stay the
-    // documented F2 residual; the str-KEY store downgrades (no skey
+    // so no present cell ever traps; the in-span hole left the runtime
+    // with Card 34's contiguous-write law (a jump write parks instead
+    // of advancing len, so the span predicate is presence-exact); the
+    // str-KEY store downgrades (no skey
     // trap symbol — Q11's gate).
     pub trap_store_reads: BTreeSet<NodeId>,
     // Tier 3b-i (nil-presence-design §2, the nil-probe row —
@@ -422,10 +424,12 @@ pub struct ShapeFacts {
     // proven-absent read already types Any and mints load_any_nil at
     // the Index arm). Present is not a tracked tier: a present read
     // rides the same diamond, the runtime answer is the arbiter (the
-    // probe's t[0] law). The in-span hole answers PRESENT (F2 — the
-    // trap's own residual, verbatim; the universal in-span residual is
-    // ACCEPTED across all unboxed presence consumers — D5's
-    // zero-overhead layout takes precedence over a presence bitmap).
+    // probe's t[0] law). Since Card 34's contiguous-write law the
+    // runtime's presence answer is span-exact (`[0, len)` fully
+    // written — a jump write parks), so the diamond's two paths answer
+    // exactly Present/absent with no in-span residue (D5's
+    // zero-overhead layout still forbids a presence bitmap — the law
+    // removed the gap at the write instead).
     pub box_exit_reads: BTreeSet<NodeId>,
     // Tier 3b (nil-presence-design §2, the two-probe eq — the lead's
     // finalized sheet, Q13 CLOSED): the eq/ne comparisons whose BOTH
@@ -453,10 +457,12 @@ pub struct ShapeFacts {
     // sibling from its elem face was unsound; the absent side's Any
     // face compares against nil in every face, the probe's own law).
     // Runtime-arbitrated like the probe: the presence call answers,
-    // the present cells compare. The in-span hole answers PRESENT (F2 —
-    // the trap's own residual, verbatim; the universal in-span residual
-    // is ACCEPTED across all unboxed presence consumers — D5's
-    // zero-overhead layout takes precedence over a presence bitmap). A
+    // the present cells compare. Since Card 34's contiguous-write law
+    // the runtime's presence answer is span-exact (`[0, len)` fully
+    // written — a jump write parks), so the two-probe tree's
+    // presence-parity answers carry no in-span residue (D5's
+    // zero-overhead layout still forbids a presence bitmap — the law
+    // removed the gap at the write instead). A
     // present Table<Any> cell can hold the nil VALUE (ALM_ANY_NIL) —
     // the probe's own pre-existing residual class, the presence answer
     // is the arbiter there too (recorded, not widened).

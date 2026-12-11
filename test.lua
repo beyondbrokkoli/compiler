@@ -870,16 +870,6 @@ local CATALOG = {
     law = "an Any cell's Int == Flt stays false — the dialect's strict "
       .. "numeric separation; the Luas cross the int/float line (NaN64 Ruling 2)",
   },
-  { id = "in-span-hole",
-    law = "a dynamic read landing inside an unwritten INTERIOR dense "
-      .. "slot — below the written extent (t[0] = 1; t[5] = 2 leaves "
-      .. "keys 1..4) — answers PRESENT and loads the zeroed cell — A1 "
-      .. "F2, a dialect law no surface closes (D1-rulings.md Q4; "
-      .. "narrowed by Card 28's cap/span_len split, D2-rulings.md: "
-      .. "span_len is the written extent, so the growth tail and the "
-      .. "reserve hole answer ABSENT — nil on the default, the "
-      .. "zero-render law under --nil=zero)",
-  },
 }
 
 -- the catalog is indexed once at load: ids are unique and never "?"
@@ -949,8 +939,8 @@ do
     { ["--nil=zero"] = true, ["--nil=minimal"] = true }),
     "closes must close the law even where opens holds")
   CATALOG_BY_ID[e.id] = nil
-  assert(catalog_applies("in-span-hole", {}),
-    "in-span-hole is a dialect law — it applies on every surface")
+  assert(catalog_applies("int-flt-cross-tag", {}),
+    "int-flt-cross-tag is a dialect law — it applies on every surface")
   assert(catalog_applies("base0-rows", {}),
     "a closes law applies where its tokens are absent")
   assert(not catalog_applies("base0-rows", { ["--index-base=1"] = true }),

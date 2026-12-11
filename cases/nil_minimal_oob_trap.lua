@@ -18,12 +18,14 @@
 -- D2-rulings.md: `len` is the written extent, `cap` the capacity), so
 -- the amortized growth tail and the reserve hole LEFT the silent class
 -- with that card — a read past the written extent dies HERE exactly
--- like an out-of-span read. What stays silent: the INTERIOR dense gap
--- (t[0] = 1; t[5] = 2 leaves keys 1..4 — a never-written cell and a
--- cell written zero are bit-identical (A1 F2) and a presence bit is
--- D5's declined territory; the border is the contiguous-prefix law,
--- not a presence bound (a non-contiguous store never extends it — a
--- border trap would falsely fire on t[5] after t[0] = 1; t[5] = 2).
+-- like an out-of-span read. The INTERIOR dense gap left the silent
+-- class with Card 34 (D3-rulings.md, the contiguous-write law): a
+-- jump write parks instead of advancing len, so `[0, len)` is fully
+-- written and the span predicate is presence-exact — the trap's miss
+-- set is the get's miss set, one law two faces; the border stays the
+-- contiguous-prefix law, not a presence bound (a non-contiguous store
+-- never extends it — a border trap would falsely fire on t[5] after
+-- t[0] = 1; t[5] = 2).
 -- Sparse-mode tables
 -- are exact (a map miss IS absence); the dense blind spot is bounded
 -- by the amortized span. Equality stays out of the trap row (the

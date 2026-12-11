@@ -23,17 +23,18 @@
 -- same death on the same line — the source's last statement), under
 -- --nil=zero the plain get zero-fills and prints 1; (3) the dead
 -- loop — entry 10 against bound 5 never runs a body, `entered` keeps
--- len at 0, d[0] answers absent; (4) the stride fill — step 2 puts
--- the extent on the last WRITTEN index + 1 (7, not the bound 8):
--- s[6] present, s[7] absent, and s[5] is the interior dense gap
--- INSIDE the extent — the walk's absent proof answers nil on the
--- default (the catalogued in-span-hole territory, its first corpus
--- exhibit under the narrowed predicate), the zero lane renders 0
--- (zero-render-absent); (5) the conditional store — the claim keeps
--- the in-arm maintenance (no seal), the never-taken if writes
--- nothing, c[0] and c[5] answer absent. The Luas agree with the
--- default surface on every printed line and fail the same final
--- statement; the zero lane splits are the catalogued
+-- len at 0, d[0] answers absent; (4) the stride fill — the claim
+-- DECLINES under Card 34's Q4 predicate (step 2; D3-rulings.md): the
+-- checked lane parks its jumps, s[6] reads back through the overflow
+-- map, s[7] and s[5] answer ABSENT — s[5] was the in-span-hole law's
+-- first corpus exhibit (the pre-law sealed extent stamped len to 7
+-- and the zeroed cell loaded 0); the law's retirement closes it, the
+-- Luas' nil is alm's answer now, and the zero lane still renders 0
+-- (zero-render-absent); (5) the conditional store — the claim
+-- DECLINES under Q4 conjunct 3 (the store mints under an if); the
+-- never-taken if writes nothing, c[0] and c[5] answer absent. The
+-- Luas agree with the default surface on every printed line and fail
+-- the same final statement; the zero lane splits are the catalogued
 -- zero-render-absent law's. No # prints — the len-mode toggle keeps
 -- every lane's output identical; under --len=run the fill stores
 -- refuse the fast lane outright (choose_store_lane's Run-policy law)

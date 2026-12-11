@@ -13,10 +13,11 @@
 -- nil-tag check — the probe lowers through the guarded diamond and the
 -- present path inspects the loaded cell against ALM_ANY_NIL with
 -- alm_any_eq (the Card 15 symbol: nil == nil true, cross-tag false).
--- ZERO new IR variants, ZERO new runtime symbols. The in-span hole is
--- untouched: a never-written Any cell is the zero word (+0.0), not the
--- nil tag — the hole stays invisible to any value test (Q4's law
--- stands; nil_minimal_in_span_hole pins it).
+-- ZERO new IR variants, ZERO new runtime symbols. The in-span hole
+-- retired with Card 34's contiguous-write law (a jump write parks, so
+-- a predicate-present cell is always a stored span cell or a parked
+-- map entry — the "never-written cell is the zero word" residue is
+-- unconstructible; nil_minimal_in_span_hole pins the retirement).
 -- The faces, one per printed line:
 --   a[0] == nil     — the probe face on the tagged cell: true (the
 --                     pre-Card-25 answer was false — the residual).

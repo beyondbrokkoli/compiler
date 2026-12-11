@@ -8,8 +8,9 @@
 -- to the exit site, the source table stays 100% unboxed), absent mints
 -- load_any_nil (ALM_ANY_NIL). The t[0] control is a const-key PRESENT
 -- read and rides the same diamond (Present is not a tracked tier — the
--- runtime answer is the arbiter). The in-span hole residual rides here
--- verbatim from Card 16 (F2; do not fix here). Only the DIRECT arg
+-- runtime answer is the arbiter). The in-span hole residual this row
+-- carried retired with Card 34's contiguous-write law (the span
+-- predicate is presence-exact now). Only the DIRECT arg
 -- records: print(f(t[j])) is a Call (f(nil) is legal Lua); Field stays
 -- out (the str lane). The default lane keeps the zero-render law (the
 -- catalogued zero-render-absent split); the toggle lane must AGREE
