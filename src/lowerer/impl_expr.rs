@@ -539,8 +539,15 @@ impl<'a> IrLowerer<'a> {
                     self.table_get_trap_store(reg, t_reg, key, &target_ty)
                 } else if self.shape.trap_reads.contains(&expr.id())
                     && matches!(key, TableKey::Int(_))
-                    && matches!(target_ty, Ty::Int | Ty::Flt | Ty::Bool)
+                    && matches!(target_ty, Ty::Int | Ty::Flt)
                 {
+                    // No Bool member: arithmetic on a Boolean refuses at
+                    // compile time (numeric_operand's Int/Flt gate — the
+                    // and/or strictness law's sibling), so a Bool read can
+                    // never sit in trap_reads and the arm was dead. The
+                    // store trap's gate keeps its Bool member — the store
+                    // consumes a Boolean cell, and a nil RHS landing there
+                    // is exactly the poison Card 19's trap exists for.
                     self.table_get_trap(reg, t_reg, key, &target_ty)
                 } else {
                     self.table_get(reg, t_reg, key, &target_ty)

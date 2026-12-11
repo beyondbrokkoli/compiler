@@ -598,6 +598,27 @@ impl Analyzer {
                 self.check_uses(rec, obj)?;
                 self.check_uses(rec, key)?;
 
+                // The indexed-release law (D3-rulings.md §5.3, Gate 3's
+                // hygiene note): a nil LITERAL never enters a table's
+                // cell — there is no key deletion, so the refusal is
+                // total (every elem face, both surfaces; --nil=zero
+                // refuses identically). The walk types Expr::Nil as
+                // Conflict, which used to let the store's elem decision
+                // die the generic one-scalar-kind wording at whatever
+                // later read reported the lattice — incidental, never
+                // naming nil. The law's own wording fires here, at the
+                // store's line, the same message the checker's
+                // nil-literal law carries (one law, one wording, two
+                // faces). The ABSENT-READ route stays expressible: a
+                // Table<Any> destination holds ALM_ANY_NIL through Card
+                // 20's box-on-exit — only the literal refuses.
+                if matches!(value, Expr::Nil { .. }) {
+                    return Err(ShapeError(Diagnostic::ty(
+                        "'nil' is only valid as the right-hand side of 't = nil' — \
+                         it releases a table's memory, it is not a value",
+                    )));
+                }
+
                 let (vt, vsites, vlineage) = self.infer_expr(rec, value)?;
 
                 // Tier 3b-iv: the trap's store face — a bracket read in
