@@ -47,11 +47,14 @@ arithmetic, ordering, and widening stores on it refuse at compile
 time. --nil=zero is the explicit escape hatch: it answers a read of
 a never-written key with the element's zero — absence is a
 well-defined zero.
-A read the walk cannot
-prove absent keeps the zero-render law on every surface, and the
-proof needs a pure base — a name read like t[2]; an inline
-constructor base or a dot read never carries the fact, and an
-ffi.new mint never does (its memory is zero-filled, never absent).
+A read the walk cannot prove absent lowers the runtime presence
+call: under --nil=minimal an absent answer renders the nil value
+(nil, exactly the Luas — table-has, then the typed load or ALM_ANY_NIL)
+and under --nil=zero the element's zero. The static proof needs a
+pure base: a name read like t[2], or a dot read of a valued record —
+both fold and refuse like any proven-absent read; an inline
+constructor base rides the runtime presence call, and an ffi.new
+mint never proves absence (its memory is zero-filled, never absent).
 The compat presets imply --nil=minimal; an explicit --nil=zero beside
 one refuses.
 
@@ -63,9 +66,10 @@ time, naming the line and the kinds that met ('mixes Integer and
 Float — pass --dynamic=any'); a cell that adopts an Any value without
 a scalar mix refuses as 'adopts a dynamic Any value — pass
 --dynamic=any'. A site that later escalates to a Conflict reports the
-Conflict, not the dynamic tax, and the boundary 'arg' table stays Any
-on every surface. The compat presets imply --dynamic=any; an explicit
---dynamic=minimal beside one refuses.
+Conflict, not the dynamic tax. The boundary 'arg' table's element is
+single-typed: the first consuming read fixes it (an arg no read
+consumes concretely stays Any). The compat presets imply
+--dynamic=any; an explicit --dynamic=minimal beside one refuses.
 
 --debug and --verbose are build-stage flags, read by the -o link step
 only: --debug links at -O0 with frame pointers kept and inlining off
