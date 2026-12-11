@@ -9,8 +9,11 @@ struct LaneFrame {
     guard_assigned: bool,
     guard_shadow: bool,
     shadowed: BTreeSet<String>,
+    // The guard's EXACT value at the loop's entry, from the scan's
+    // ConstEnv — the only entry fact the lane trusts. See
+    // LaneClaims::entry for why the walker's shape-derived bound is
+    // not one.
     entry_const: Option<i64>,
-    entry_lb: Option<i64>,
     // Card 29: the seal's shape facts, gathered during the same scan
     // that mints the stores. cond_base is the conditional-depth the
     // frame's own body top level sits at (a store minted deeper rides
@@ -96,7 +99,7 @@ impl ConstEnv {
     }
 }
 
-type PlanSets = (BTreeSet<String>, BTreeSet<String>, Option<i64>);
+type PlanSets = (BTreeSet<String>, BTreeSet<String>);
 
 struct LaneSink<'a> {
     plans: &'a BTreeMap<NodeId, PlanSets>,
@@ -156,6 +159,21 @@ struct LaneSink<'a> {
 struct LaneClaims {
     shapes: BTreeSet<KeyShape>,
     minted: Vec<(NodeId, i64)>,
+    // The claim's ENTRY fact — the guard's exact value when the loop
+    // is entered, stamped from the frame's ConstEnv constant. Every
+    // entry-value conjunct (the mint's first-key-at-physical-zero,
+    // the seal's, the border proof's) reads THIS, never a
+    // shape-derived bound: the walker's num_assigns list is a lower
+    // bound at best (a min over shapes — `local i = 0; i = 5` enters
+    // at 5 with the bound reading 0) and not scope-faithful at worst
+    // (a shadowing decl REPLACES the list and the name survives the
+    // exit, so the bound could even pass a negative runtime guard
+    // past the nonneg gate — the arm writing below the span). The
+    // ConstEnv is exact by construction: literal decls and copies,
+    // invalidated by every plain assignment, every block restore and
+    // every if-merge disagreement. A claim whose entry fact is None
+    // never mints and never seals — the checked lane keeps it exact.
+    entry: Option<i64>,
     // The claim's key-offset fact — the max k_phys this claim's stores
     // carried while their shapes stayed coherent. It feeds the reserve
     // envelope's widened bound (the loop's `key_offset`), which speaks
@@ -181,7 +199,6 @@ impl Analyzer {
                     (
                         p.pre_header.iter().cloned().collect(),
                         p.nested.iter().cloned().collect(),
-                        p.entry_lb,
                     ),
                 )
             })
@@ -262,21 +279,24 @@ impl Analyzer {
                 continue;
             }
             // Card 30: the physical-zero conjunct is base-agnostic —
-            // the first store's physical index is entry_lb + k with
+            // the first store's physical index is entry + k with
             // k = -index_base (Guard) or the offset (GuardOffset), so
-            // `lb + k == 0` reads the same in both spellings (base-1:
-            // lb 1, k -1; base-0: lb 0, k 0). The old `index_base() == 1`
+            // `entry + k == 0` reads the same in both spellings (base-1:
+            // entry 1, k -1; base-0: entry 0, k 0). The old `index_base() == 1`
             // conjunct was the 1-based definition of "physical zero"
             // talking, and it kept every base-0 prefix fill out of the
-            // Run-mode proofs — the unification gap.
-            let starts_at_phys_zero = self
-                .layout
-                .reserve_plans
-                .get(loop_id)
-                .and_then(|p| p.entry_lb)
-                .is_some_and(|lb| {
-                    !rec.minted.is_empty() && rec.minted.iter().all(|(_, k)| lb + *k == 0)
-                });
+            // Run-mode proofs — the unification gap. The entry fact is
+            // the claim's own ConstEnv constant (LaneClaims::entry):
+            // exact or absent, never a shape-derived bound — the bound
+            // admitted a first store above physical zero and the
+            // proof's border stamp lied with it.
+            let starts_at_phys_zero = rec.entry.is_some_and(|entry| {
+                !rec.minted.is_empty()
+                    && rec
+                        .minted
+                        .iter()
+                        .all(|(_, k)| entry.checked_add(*k) == Some(0))
+            });
             let no_break = !sink.break_loops.contains(loop_id);
             // Card 32: sole_writer drops its row_stored conjunct. The
             // conjunct refused every row-valued fill — the birth mint
@@ -386,20 +406,15 @@ impl Analyzer {
             }
             // D3 Q4 conjunct 1, belt on the seal: the claim's first key
             // must land on physical zero, or the extent stamps past the
-            // unwritten prefix below it. (The mint enforced this —
-            // the belt keeps the seal honest on its own facts.)
-            let starts_at_zero = self
-                .layout
-                .reserve_plans
-                .get(loop_id)
-                .and_then(|p| p.entry_lb)
-                .is_some_and(|lb| {
-                    !rec.minted.is_empty()
-                        && rec
-                            .minted
-                            .iter()
-                            .all(|(_, k)| lb.checked_add(*k) == Some(0))
-                });
+            // unwritten prefix below it. The fact is the claim's own
+            // ConstEnv entry (exact or absent — LaneClaims::entry), so
+            // the belt is not relying on the mint's gate: it IS the
+            // same exactness, read from the claim.
+            let starts_at_zero = rec.entry.is_some_and(|entry| {
+                rec.minted
+                    .iter()
+                    .all(|(_, k)| entry.checked_add(*k) == Some(0))
+            });
             if !starts_at_zero {
                 continue;
             }
@@ -567,6 +582,13 @@ fn scan_stmt(
                 }
                 let init = match exprs.get(idx) {
                     Some(Expr::Integer { value, .. }) => Some(*value),
+                    // A pure variable copy copies the VALUE: the
+                    // copy's constant is the source's constant, and
+                    // the source's later movements are its own — the
+                    // copy already happened. `local i = j` keeps the
+                    // entry fact exact where the copy spelling would
+                    // otherwise force the fill to the checked lane.
+                    Some(Expr::Identifier { name: src, .. }) => env.get(src),
                     _ => None,
                 };
                 if !matches!(exprs.get(idx), Some(Expr::TableCtor { entries, .. }) if entries.is_empty())
@@ -678,7 +700,7 @@ fn scan_stmt(
                 .map(|(g, _)| g.to_string());
             let mut pushed = false;
             if let Some(guard) = plan_guard.as_deref()
-                && let Some((pre_header, nested, entry_lb)) = sink.plans.get(&stmt.id())
+                && let Some((pre_header, nested)) = sink.plans.get(&stmt.id())
             {
                 frames.push(LaneFrame {
                     loop_id: stmt.id(),
@@ -689,7 +711,6 @@ fn scan_stmt(
                     guard_shadow: false,
                     shadowed: BTreeSet::new(),
                     entry_const: env.get(guard),
-                    entry_lb: *entry_lb,
                     cond_base: cond + 1,
                     step: None,
                     step_broken: false,
@@ -834,7 +855,19 @@ fn claim_store(
             Sighting::Decline | Sighting::Collapse => continue,
             Sighting::FallThrough => {}
         }
-        let first = frame.entry_const.or(frame.entry_lb);
+        // The claim's entry fact rides the frame's ConstEnv constant —
+        // stamped once, since every store of the loop shares the frame
+        // and the frame's entry is fixed at the push. A None here (the
+        // guard's entry value not statically exact) keeps the whole
+        // claim off the fast arm and the seals: the mint's admission
+        // below reads the same fact, so the offset ledger and the
+        // entry fact never disagree about what the loop can claim.
+        if let Some(rec) = sink.claims.get_mut(&(frame.loop_id, base.clone()))
+            && rec.entry.is_none()
+        {
+            rec.entry = frame.entry_const;
+        }
+        let first = frame.entry_const;
         // The pre-card admission gate stays the offset-recording gate:
         // a store whose first key lands in-range spoke the reserve
         // envelope's key range whenever it minted, and it still does
@@ -848,11 +881,18 @@ fn claim_store(
             continue;
         }
         // D3 Q4 conjunct 1: the claim's first key must land on
-        // physical ZERO for the fast arm. A fill starting above it
-        // appends over (or parks below) an entry `len` the lattice
-        // cannot see, and the fast arm's maintenance — or the exit
-        // seal — would stamp `len` past the unwritten prefix (the
-        // hole the contiguous-write law removed).
+        // physical ZERO for the fast arm, judged on the EXACT entry
+        // value — the frame's ConstEnv constant, never a shape-derived
+        // bound. The bound the plan once carried was a min over the
+        // walker's shape list and not scope-faithful: `local i = 0;
+        // i = 5` enters at 5 with the bound reading 0 (the minted
+        // arm's unconditional span write made the slots below it
+        // readable — the in-span hole, back), and a shadowing decl
+        // REPLACED the list wholesale, passing a negative runtime
+        // guard past the nonneg gate (the arm writing below the
+        // span). A fill whose entry value the scan cannot pin exactly
+        // rides the checked lane, where the park rule keeps every
+        // answer exact.
         let starts_at_zero = matches!(first, Some(c) if c.checked_add(k_phys) == Some(0));
         let route_pre_header = matches!(obj, Expr::Identifier { .. })
             && frame.pre_header.contains(base)

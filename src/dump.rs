@@ -803,13 +803,12 @@ pub fn render_shape(facts: &ShapeFacts, ast: &[Stmt]) -> String {
             };
             let opt = |k: &Option<i64>| k.map(|v| v.to_string()).unwrap_or_else(|| "—".to_string());
             emitf(format!(
-                "  loop @line {} pre [{}] pre-sat [{}] nested [{}] ctor-reserves [{}] entry-lb {} key-offset {}",
+                "  loop @line {} pre [{}] pre-sat [{}] nested [{}] ctor-reserves [{}] key-offset {}",
                 line_of(*loop_id),
                 names(&plan.pre_header),
                 names(&plan.pre_satisfied),
                 names(&plan.nested),
                 ctors,
-                opt(&plan.entry_lb),
                 opt(&plan.key_offset),
             ));
         }

@@ -126,7 +126,6 @@ pub struct ReservePlan {
     pub pre_satisfied: Vec<String>,
     pub nested: Vec<String>,
     pub ctor_reserves: BTreeSet<NodeId>,
-    pub entry_lb: Option<i64>,
     pub key_offset: Option<i64>,
 }
 
