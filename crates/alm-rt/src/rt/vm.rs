@@ -30,7 +30,7 @@ fn abort_alloc(bytes: usize) -> ! {
 
 // The [grow] lines are Card 26's receipt (the growth-tail probe
 // exact_grow_probe.lua named by D1 Q4 — the measured receipt in
-// docs/archive/growth-tail-design.md, the ratified decision
+// growth-tail-design.md (retired off-repo 12-11), the ratified decision
 // runtime.md §4): one line per growth, the path named so
 // the realloc count is a grep — the O(N²) churn claim is counted, not
 // reasoned. ALM_DBG-gated (the Card 27 visibility lane), zero behavior

@@ -395,7 +395,7 @@ impl Analyzer {
         // filter below) or is the constructor itself, so the exclusion
         // costs no proof the walk could actually make.
         // The Field consume micro-card (D1 exit criterion 3, closed —
-        // docs/archive/A1-nil-design.md)
+        // A1-nil-design.md, retired off-repo 12-11)
         // widened the consume to dot reads — the checker's Field arm
         // types the proven-absent read Any and the lowerer's Field arm
         // mints load_any_nil — so the old second exclusion (only
