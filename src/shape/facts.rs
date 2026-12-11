@@ -103,8 +103,10 @@ pub struct FastStoreElig {
 }
 
 // Card 29: the loop-exit written-extent seal. For a claimed fill
-// (loop, base) whose stores are unconditional, never offset by a read
-// of the base inside the loop, and driven by a guard that increments
+// (loop, base) whose stores are unconditional, whose mid-loop reads
+// of the base are exactly the at-or-ahead guard-offset reads Card 33
+// spared (a read that can observe the written extent — behind or at
+// the cursor — keeps the kill), and driven by a guard that increments
 // by one uniform constant, the loop's final written extent is
 // statically derivable — the per-store span_len maintenance in the
 // fast arm is replaced by ONE seal at the loop's exit block: extent =

@@ -114,8 +114,10 @@ struct LaneSink<'a> {
     completed: Vec<(String, NodeId, BTreeSet<NodeId>)>,
     late_assigned: BTreeSet<NodeId>,
     // Card 29: the seal-kill ledger. seal_kills is (loop, base)-scoped
-    // (a read of the base inside the loop, a store minted under control
-    // flow, the base's binding shadowed or reassigned mid-loop);
+    // (a mid-loop read of the base that can observe the running
+    // extent — Card 33 narrows the read kill to exactly those; a store
+    // minted under control flow, the base's binding shadowed or
+    // reassigned mid-loop);
     // seal_loop_kills is loop-scoped (the guard's increment left the
     // uniform-constant form). steps records each planned loop's final
     // step verdict at its frame pop — None means unsealable.
@@ -142,6 +144,12 @@ struct LaneSink<'a> {
     // — (loop, base) -> the claim's key offset k. Only proof-carrying
     // claims land here; the lowerer emits under --len=run alone.
     border_seals: BTreeMap<NodeId, BTreeMap<String, i64>>,
+    // Card 33: the mid-loop reads recorded while the claim's store was
+    // still unscanned — the read precedes the store in the body, so
+    // its honesty is decided against the claim's own key offset after
+    // the scan (the store key is unknown at read-scan time). The
+    // after-store reads spare or kill inline.
+    read_sights: BTreeMap<(NodeId, String), Vec<i64>>,
 }
 
 #[derive(Default)]
@@ -189,8 +197,34 @@ impl Analyzer {
             len_reads: BTreeSet::new(),
             border_kills: BTreeSet::new(),
             border_seals: BTreeMap::new(),
+            read_sights: BTreeMap::new(),
         };
         scan_stmts(stmts, &mut Vec::new(), &mut ConstEnv::new(), &mut sink, 0);
+        // Card 33: the before-store reads resolve here. A read
+        // recorded while the claim's store was still unscanned
+        // precedes it in the body: at its every execution the write
+        // cursor sits at the claim's own store key, so a read at or
+        // ahead of that key (k_r >= k_s) never touches a written cell
+        // — the sealed shape's stale extent and the running extent
+        // agree (both answer absent) and the seal survives. A read
+        // behind the cursor observes the running extent — the kill
+        // stands. A (loop, base) with no live claim keeps the kill
+        // (nothing to spare).
+        let sights = std::mem::take(&mut sink.read_sights);
+        for ((loop_id, base), ks) in &sights {
+            let store_k = sink
+                .claims
+                .get(&(*loop_id, base.clone()))
+                .and_then(|rec| rec.minted.first())
+                .map(|&(_, k)| k);
+            let honest = match store_k {
+                Some(k_s) => ks.iter().all(|&k_r| k_r >= k_s),
+                None => false,
+            };
+            if !honest {
+                sink.seal_kills.insert((*loop_id, base.clone()));
+            }
+        }
         for (loop_id, hits) in sink.ctor {
             if let Some(plan) = self.layout.reserve_plans.get_mut(&loop_id) {
                 plan.ctor_reserves = hits;
@@ -304,8 +338,10 @@ impl Analyzer {
         // minted stores are all scalar (pre_header direct fills — the
         // row_reserve route keeps its in-arm maintenance), the loop
         // never broke, the guard kept its uniform constant step, and
-        // nothing killed the claim: no read of the base inside the
-        // loop, no store minted under control flow, no shadowing or
+        // nothing killed the claim: no mid-loop read of the base that
+        // can observe the running extent (Card 33's exactness — the
+        // at-or-ahead guard-offset reads spare the seal), no store
+        // minted under control flow, no shadowing or
         // reassignment of the base or the guard's form mid-loop.
         let mut seal_plans: BTreeMap<NodeId, BTreeMap<String, super::super::facts::SealPlan>> =
             BTreeMap::new();
@@ -812,14 +848,50 @@ fn scan_expr(expr: &Expr, sink: &mut LaneSink, frames: &[LaneFrame], cond: u32) 
             }
         }
         Expr::Index { obj, key, .. } => {
-            // Card 29: a read of a claimed base inside the loop
+            // Card 33: a read of a claimed base inside the loop
             // consults the written extent the loop's own stores are
-            // extending — the exit seal would leave it stale. Reads
-            // kill the claim's seal; the stores keep their arms.
+            // extending — the exit seal would leave it stale. THE
+            // EXACTNESS (the upgrade of Card 29's any-read kill): the
+            // stale extent and the running extent agree wherever the
+            // read's cell is not yet written, so a read whose key is
+            // the claim's own guard shifted at or ahead of the claim's
+            // store key never touches a written cell at any execution
+            // — both shapes answer absent there and the seal survives
+            // the read. After the claim's store (scanned already) the
+            // cursor sits one past the store key: the spare needs
+            // k_r >= k_s + 1. Before the store (the store still
+            // unscanned) the cursor sits at the store key: the spare
+            // needs k_r >= k_s, decided by the post-scan resolve
+            // against the claim's own key offset. Every other read
+            // observes the running extent — the kill stands.
             if let Some(base) = get_base_identifier(obj) {
                 for frame in frames.iter() {
                     if frame.pre_header.contains(base) || frame.nested.contains(base) {
-                        sink.seal_kills.insert((frame.loop_id, base.clone()));
+                        let key_k =
+                            guard_key_shape(key, &frame.guard, sink.index_base).map(|shape| {
+                                match shape {
+                                    KeyShape::Guard => -sink.index_base,
+                                    KeyShape::GuardOffset(k) => k,
+                                }
+                            });
+                        let spared = match key_k {
+                            Some(k_r) => match sink.claims.get(&(frame.loop_id, base.clone())) {
+                                Some(rec) if !rec.minted.is_empty() => {
+                                    rec.minted.first().is_some_and(|&(_, k_s)| k_r > k_s)
+                                }
+                                _ => {
+                                    sink.read_sights
+                                        .entry((frame.loop_id, base.clone()))
+                                        .or_default()
+                                        .push(k_r);
+                                    true
+                                }
+                            },
+                            None => false,
+                        };
+                        if !spared {
+                            sink.seal_kills.insert((frame.loop_id, base.clone()));
+                        }
                     }
                 }
             }
@@ -827,6 +899,12 @@ fn scan_expr(expr: &Expr, sink: &mut LaneSink, frames: &[LaneFrame], cond: u32) 
             scan_expr(key, sink, frames, cond);
         }
         Expr::Field { obj, .. } => {
+            // Card 33: the Field read keeps the unconditional kill —
+            // the str lane's key is the ghost's dynamic key, outside
+            // the guard-offset algebra the exactness spare speaks;
+            // whether the string map's independence from the dense
+            // extent earns it a spare is its own card (the str lane's
+            // laws are the lead's territory).
             if let Some(base) = get_base_identifier(obj) {
                 for frame in frames.iter() {
                     if frame.pre_header.contains(base) || frame.nested.contains(base) {
