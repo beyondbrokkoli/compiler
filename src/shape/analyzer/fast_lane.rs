@@ -128,6 +128,16 @@ struct LaneSink<'a> {
     // checked lane's per-store walk. A claim with one loses its
     // FillProof; the len seal's own kill (seal_kills) already fired.
     len_reads: BTreeSet<(NodeId, String)>,
+    // Card 32: the border proof's own kill ledger — the kills that
+    // break the EXIT border seal but not the cell-read story. A
+    // mid-loop rebind or shadow of the base moves the table the exit
+    // block would seal, and a store minted under control flow breaks
+    // the contiguity the border law stands on; both also fire
+    // seal_kills (the len seal dies with them). The cell-read kills
+    // (an Index/Field read of the base) stay seal_kills' alone: a read
+    // observes len, never border, so the border proof survives them —
+    // the arm's own len maintenance keeps the reads honest.
+    border_kills: BTreeSet<(NodeId, String)>,
     // Card 30: the border-seal plans, collected beside the FillProofs
     // — (loop, base) -> the claim's key offset k. Only proof-carrying
     // claims land here; the lowerer emits under --len=run alone.
@@ -177,6 +187,7 @@ impl Analyzer {
             seal_loop_kills: BTreeSet::new(),
             steps: BTreeMap::new(),
             len_reads: BTreeSet::new(),
+            border_kills: BTreeSet::new(),
             border_seals: BTreeMap::new(),
         };
         scan_stmts(stmts, &mut Vec::new(), &mut ConstEnv::new(), &mut sink, 0);
@@ -222,8 +233,18 @@ impl Analyzer {
                     !rec.minted.is_empty() && rec.minted.iter().all(|(_, k)| lb + *k == 0)
                 });
             let no_break = !sink.break_loops.contains(loop_id);
+            // Card 32: sole_writer drops its row_stored conjunct. The
+            // conjunct refused every row-valued fill — the birth mint
+            // inserts the base into row_stored — which kept the whole
+            // `t[i] = {}` family off the border face and the checked
+            // lane under --len=run. Its second-store face (a repeat
+            // row store that declined the mint) is other_writes'
+            // jurisdiction: every non-minted IndexAssign to the base
+            // lands there, so the one-writer story is unchanged. The
+            // binding-identity and conditional-store faces move to the
+            // border_kills ledger below; the row_stored set itself
+            // stays — the mint-decline replace law reads it.
             let sole_writer = claim_counts.get(base).copied().unwrap_or(0) == 1
-                && !sink.row_stored.contains(base)
                 && !sink.other_writes.contains(base);
             let scalar = !rec.minted.is_empty()
                 && rec
@@ -236,6 +257,12 @@ impl Analyzer {
             // one (a stride fill leaves gaps the reserve's high-water
             // stamp would lie about). And a mid-loop `#` read observes
             // the running Lua length, which no exit stamp can replay.
+            // Card 32: the border_kills conjunct — a mid-loop rebind
+            // or shadow of the base, or a store under control flow,
+            // kills the border proof here while the len seal's own
+            // ledger (seal_kills, which these also feed) kills the len
+            // face; the cell-read kills live only in seal_kills, so a
+            // read of the base spares the border proof.
             let contiguous = sink.steps.get(loop_id).copied().flatten() == Some(1);
             let unobserved_len = !sink.len_reads.contains(&(*loop_id, base.clone()));
             if starts_at_phys_zero
@@ -244,6 +271,7 @@ impl Analyzer {
                 && scalar
                 && contiguous
                 && unobserved_len
+                && !sink.border_kills.contains(&(*loop_id, base.clone()))
             {
                 sink.fill_proofs.insert(
                     base.clone(),
@@ -425,6 +453,10 @@ fn scan_stmt(
                 for frame in frames.iter() {
                     if frame.pre_header.contains(name) || frame.nested.contains(name) {
                         sink.seal_kills.insert((frame.loop_id, name.clone()));
+                        // Card 32: the rebinding face kills the border
+                        // proof too — the exit seal would stamp the
+                        // replacement's table.
+                        sink.border_kills.insert((frame.loop_id, name.clone()));
                     }
                     if frame.guard == *name {
                         // The guard's own name shadowed mid-loop: the
@@ -492,6 +524,10 @@ fn scan_stmt(
                 }
                 if frame.pre_header.contains(name) || frame.nested.contains(name) {
                     sink.seal_kills.insert((frame.loop_id, name.clone()));
+                    // Card 32: the reassignment moves the table the
+                    // exit block would seal — the border proof dies
+                    // with the len seal's kill.
+                    sink.border_kills.insert((frame.loop_id, name.clone()));
                 }
             }
             sink.note_late_assignment(name);
@@ -706,6 +742,10 @@ fn claim_store(
             // seal, so the arm keeps the in-store extent maintenance.
             if cond != frame.cond_base {
                 sink.seal_kills.insert((frame.loop_id, base.clone()));
+                // Card 32: a store under control flow breaks the
+                // contiguity the border law stands on — the border
+                // proof dies with the len seal's kill.
+                sink.border_kills.insert((frame.loop_id, base.clone()));
             }
             sink.fast.insert(
                 stmt_id,

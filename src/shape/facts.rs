@@ -78,6 +78,12 @@ pub enum KeyShape {
 pub struct FillProof {
     pub starts_at_phys_zero: bool,
     pub no_break: bool,
+    // Card 32: sole_writer no longer excludes row-valued fills — the
+    // birth mint's row_stored insertion refused the whole `t[i] = {}`
+    // family the border face; the one-writer story (one claim, no
+    // other store to the base) is what the proof stands on, and the
+    // border_kills ledger carries the rebind/shadow and
+    // conditional-store faces the mint-time gate checks beside this.
     pub sole_writer: bool,
     pub scalar: bool,
 }
