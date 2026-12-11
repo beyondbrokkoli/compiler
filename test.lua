@@ -76,9 +76,13 @@
 --
 -- .want grammar (one directive per line, # comments, unknown = error):
 --   alm: accept | refuse /lua-pattern/
---   exe: agree | out /pat/ | fatal /pat/
+--   exe: agree | out /pat/ | fatal /pat/ | leak
+--   stdout: out /pat/                      (Card 40: the default lane's
+--     stdout pinned regardless of the run's kind — the companion of
+--     exe: fatal, whose pin grades the stderr message and cannot
+--     grade the lines printed before the fatal)
 --   alm@<lane>: accept | refuse /pat/      (criterion 6: the named
---   exe@<lane>: agree | out /pat/ | fatal /pat/   lane's own verdict —
+--   exe@<lane>: agree | out /pat/ | fatal /pat/ | leak   lane's own verdict —
 --     <lane> is one of this case's labels: `default`, a matrix label
 --     (index-base=1, …, compat:lua5.4) or a lanes: label (nil=minimal,
 --     nil=minimal+dynamic=minimal, …). A pin naming no lane of the
@@ -88,6 +92,14 @@
 --     colon (the lex quirk every directive shares).)
 --   lua54: runs | out /pat/ | fails /pat/
 --   luajit: runs | out /pat/ | fails /pat/
+--   Card 40: every out pattern (exe:, exe@:, lua54:, luajit:, stdout:)
+--   may carry the two-character token \n — the loader decodes it to a
+--   real newline before matching, and \\ to one backslash, so output
+--   containing a literal backslash-n encodes unambiguously (the freeze
+--   doubles every literal backslash before joining the lines with \n).
+--   Freeze-minted out pins cover the whole stdout, anchored ^…$;
+--   existing first-line pins stay valid — matching is an unanchored
+--   find, and a preserved pin keeps its text verbatim.
 --   pair: agree | split
 --   split: <divergence id from the catalog>
 --   split@<lane>: <divergence id from the catalog>   (Card 22: the
@@ -953,6 +965,37 @@ end
 local PAT_MAGIC = "[%%%(%)%[%]%.%+%-%*%?%^%$]"
 local function pat(s) return (s:gsub(PAT_MAGIC, "%%%0")) end
 
+-- Card 40: the loader's twin of out_pin_pattern's encoding (below) —
+-- the two-character token \n becomes a real newline, \\ one real
+-- backslash, scanned left to right. The scan is unambiguous because
+-- the encoding doubles every literal backslash first: a decoded \n is
+-- always a join, a \\ always an escaped backslash. A pattern carrying
+-- no backslash decodes to itself (every pin frozen before Card 40).
+local function decode_out_pattern(p)
+  if not p:find("\\", 1, true) then return p end
+  local out, i, n = {}, 1, #p
+  while i <= n do
+    local c = p:sub(i, i)
+    if c == "\\" and i < n then
+      local nx = p:sub(i + 1, i + 1)
+      if nx == "n" then
+        out[#out + 1] = "\n"
+        i = i + 2
+      elseif nx == "\\" then
+        out[#out + 1] = "\\"
+        i = i + 2
+      else
+        out[#out + 1] = c
+        i = i + 1
+      end
+    else
+      out[#out + 1] = c
+      i = i + 1
+    end
+  end
+  return table.concat(out)
+end
+
 -- a pin's pattern must compile, and the check cannot depend on the
 -- subject it will later traverse: whether a malformed pattern errors
 -- is a property of the traversal (find("", "a[") is a clean nil;
@@ -1136,11 +1179,14 @@ local function load_want(name)
         else
           if rest == "agree" then
             tbl[lsel] = { kind = "agree" }
+          elseif rest == "leak" then
+            tbl[lsel] = { kind = "leak" }
           else
             local kind, p = rest:match("^(%a+)%s+/(.*)/$")
             if not kind or (kind ~= "out" and kind ~= "fatal") then bad() end
             if p == "" then die(name .. ".want line " .. ln
               .. ": empty exe pattern — it would match anything") end
+            if kind == "out" then p = decode_out_pattern(p) end
             pin_pattern(name, ln, p)
             tbl[lsel] = { kind = kind, pat = p }
           end
@@ -1168,14 +1214,27 @@ local function load_want(name)
         end
       elseif key == "exe" then
         if rest == "agree" then w.exe = "agree"
+        elseif rest == "leak" then w.exe = "leak"
         else
           local kind, p = rest:match("^(%a+)%s+/(.*)/$")
           if not kind or (kind ~= "out" and kind ~= "fatal") then bad() end
           if p == "" then die(name .. ".want line " .. ln
             .. ": empty exe pattern — it would match anything") end
+          if kind == "out" then p = decode_out_pattern(p) end
           pin_pattern(name, ln, p)
           w.exe, w.exe_pat = kind, p
         end
+      elseif key == "stdout" then
+        -- Card 40: the default lane's stdout pinned regardless of the
+        -- run's kind — the companion of exe: fatal (whose pin grades
+        -- the stderr message, never the lines printed before it)
+        local kind, p = rest:match("^(%a+)%s+/(.*)/$")
+        if not kind or kind ~= "out" then bad() end
+        if p == "" then die(name .. ".want line " .. ln
+          .. ": empty stdout pattern — it would match anything") end
+        p = decode_out_pattern(p)
+        pin_pattern(name, ln, p)
+        w.stdout = { kind = "out", pat = p }
       elseif key == "lua54" or key == "luajit" then
         local slot = key == "lua54" and "l54" or "ljit"
         if rest == "runs" then w[slot] = "runs"
@@ -1184,6 +1243,7 @@ local function load_want(name)
           if not kind or (kind ~= "out" and kind ~= "fails") then bad() end
           if p == "" then die(name .. ".want line " .. ln
             .. ": empty lua pattern — it would match anything") end
+          if kind == "out" then p = decode_out_pattern(p) end
           pin_pattern(name, ln, p)
           w[slot], w[slot .. "_pat"] = kind, p
         end
@@ -1397,8 +1457,9 @@ local function judge(want, obs, check_only, add, note)
 
   if check_only then
     if want.exe or want.pair or want.split_id or want.stable == "agree"
+      or want.stdout
       or next(want.alm_at) or next(want.exe_at) or next(want.split_at) then
-      note("check-only: exe/pair/split/agree/@-lane pins were not verified this run")
+      note("check-only: exe/pair/split/agree/stdout/@-lane pins were not verified this run")
     end
     return
   end
@@ -1420,6 +1481,10 @@ local function judge(want, obs, check_only, add, note)
       if want.exe == "fatal" then
         okkind = d.run and d.run.kind == "fatal"
           and d.run.err:find(want.exe_pat, 1, false) ~= nil
+      elseif want.exe == "leak" then
+        -- the kind is the pin: "the program leaks" is the honest
+        -- verdict, and the count rides the failure report
+        okkind = d.run and d.run.kind == "leak"
       else
         okkind = d.run and d.run.kind == "ran"
           and d.run.out:find(want.exe_pat, 1, false) ~= nil
@@ -1429,6 +1494,18 @@ local function judge(want, obs, check_only, add, note)
           .. tostring(d.run and d.run.kind) .. "\n"
           .. (d.run and (d.run.err ~= "" and d.run.err or d.run.out) or "(no run)"))
       end
+    end
+  end
+
+  -- Card 40: the stdout pin grades the default lane's stdout whatever
+  -- the run's kind — the companion of exe: fatal, whose message pin
+  -- cannot grade the lines printed before the fatal
+  if want.stdout then
+    if not d.run then
+      add("stdout: out /" .. want.stdout.pat .. "/ — the default lane did not run ("
+        .. tostring(d.check.kind) .. ")")
+    elseif not d.run.out:find(want.stdout.pat, 1, false) then
+      add("stdout: out /" .. want.stdout.pat .. "/ — stdout was:\n" .. d.run.out)
     end
   end
 
@@ -1473,6 +1550,12 @@ local function judge(want, obs, check_only, add, note)
             .. (dt.run and (dt.run.err ~= "" and dt.run.err or dt.run.out) or "(no run)"))
         elseif not dt.run.out:find(ep.pat, 1, false) then
           add(label .. " /" .. ep.pat .. "/ — stdout was:\n" .. dt.run.out)
+        end
+      elseif ep.kind == "leak" then
+        -- the kind is the pin (Card 40, beside exe: leak)
+        if not dt.run or dt.run.kind ~= "leak" then
+          add(label .. " — observed: " .. tostring(dt.run and dt.run.kind) .. "\n"
+            .. (dt.run and (dt.run.err ~= "" and dt.run.err or dt.run.out) or "(no run)"))
         end
       else
         if not dt.run or dt.run.kind ~= "fatal" then
@@ -1548,7 +1631,15 @@ local function judge(want, obs, check_only, add, note)
         add("fatal pattern mismatch on " .. where .. ":\n" .. ((dt.run and dt.run.err) or ""))
       end
     elseif dt.v == "leak" then
-      add("leak on " .. where .. ":\n" .. ((dt.run and dt.run.err) or ""))
+      -- Card 40: exe: leak (the default lane's own pin) and
+      -- exe@<lane>: leak grade their lane's leak above; an unpinned
+      -- leak stays red, exactly like the fatal arm beside it
+      if (want.exe == "leak" and dt.combo.label == "default")
+        or want.exe_at[dt.combo.label] then
+        -- its pin graded it
+      else
+        add("leak on " .. where .. ":\n" .. ((dt.run and dt.run.err) or ""))
+      end
     elseif dt.v == "bfail" or dt.v == "efail" or dt.v == "crash"
         or (dt.v == "timeout" and dt.run and dt.run.kind == "timeout") then
       local extra = dt.v == "efail" and (" (exit " .. tostring(dt.run and dt.run.code) .. ")") or ""
@@ -1565,11 +1656,58 @@ local function diag_core(err)
   return line:match("Error:%s*(.*)$") or line
 end
 
--- an empty first line must not mint an empty pattern — the load law
--- rejects // as matching anything — so it pins the honest weak form
+-- Card 40: the freeze mints the WHOLE stdout, not its first line — a
+-- consistently wrong later line can no longer stay green. Every line
+-- is pat()-escaped, every literal backslash doubled (so the \n join
+-- token and the \\ escape decode unambiguously — decode_out_pattern
+-- above), the lines joined with the token, the whole anchored ^…$.
+-- The trailing newline is pinned when the program printed one. An
+-- empty stdout pins ^$, which the load law accepts (^$ is not the
+-- empty pattern; it matches only the empty string).
 local function out_pin_pattern(s)
-  local fl = first_line(s)
-  return fl == "" and "^$" or pat(fl)
+  if s == "" then return "^$" end
+  local trailing = s:sub(-1) == "\n"
+  local body = trailing and s:sub(1, -2) or s
+  local parts = {}
+  for line in (body .. "\n"):gmatch("(.-)\n") do
+    parts[#parts + 1] = pat(line):gsub("\\", "\\\\")
+  end
+  return "^" .. table.concat(parts, "\\n") .. (trailing and "\\n" or "") .. "$"
+end
+
+-- the whole-stdout grammar guards itself before anything depends on
+-- it: the minted shapes, the round-trip through the loader's decode,
+-- and the anchoring law (a pin never matches past its subject's end)
+do
+  local shapes = {
+    { "", "^$" },
+    { "0", "^0$" },
+    { "true\n", "^true\\n$" },
+    { "a\nb\n", "^a\\nb\\n$" },
+    { "a\\b\n", "^a\\\\b\\n$" },
+    { "14\nnil\n6", "^14\\nnil\\n6$" },
+  }
+  for _, c in ipairs(shapes) do
+    local got = out_pin_pattern(c[1])
+    if got ~= c[2] then
+      die("out_pin_pattern self-test failed for "
+        .. string.format("%q", c[1]) .. ": minted /" .. got
+        .. "/, wanted /" .. c[2] .. "/")
+    end
+  end
+  for _, s in ipairs({ "", "0", "true\n", "a\nb\n", "a\\b\nc\n", "14\nnil\n6" }) do
+    local dec = decode_out_pattern(out_pin_pattern(s))
+    if not s:find(dec, 1, false) then
+      die("whole-stdout pin self-test: /" .. dec .. "/ does not match its own subject")
+    end
+    if (s == "" and "extra\n" or s .. "extra\n"):find(dec, 1, false) then
+      die("whole-stdout pin self-test: /" .. dec .. "/ matches past its subject's end")
+    end
+  end
+  if decode_out_pattern("x\\ny") ~= "x\ny" or decode_out_pattern("a\\\\b") ~= "a\\b"
+    or decode_out_pattern("plain") ~= "plain" then
+    die("decode_out_pattern self-test failed")
+  end
 end
 
 local function lua_pins(obs, w)
@@ -1577,8 +1715,9 @@ local function lua_pins(obs, w)
   for _, s in ipairs(slots) do
     if s[2] then
       if s[2].kind == "ran" then
-        local fl = first_line(s[2].out)
-        w[#w + 1] = fl == "" and (s[1] .. ": runs") or (s[1] .. ": out /" .. pat(fl) .. "/")
+        -- Card 40: the whole stdout, like the exe pins — the Luas
+        -- arbitrate each other here too, and a second line is a fact
+        w[#w + 1] = s[1] .. ": out /" .. out_pin_pattern(s[2].out) .. "/"
       else
         local fc = fail_core(s[2].err or "")
         if fc ~= "" then
@@ -1589,7 +1728,14 @@ local function lua_pins(obs, w)
   end
 end
 
-local function freeze_text(src, want, no_shift)
+-- Card 40: a re-freeze preserves every line the freeze never derives —
+-- comments, the @-pins, the directives, and the hand-written
+-- split:/lua54:/luajit: pins — verbatim, and re-derives only the
+-- unqualified default-lane pins (alm:, exe:, pair:), the freeze's own
+-- product, at their old positions. A pin the derivation no longer
+-- produces (a run pin under a now-refusing compile) drops with its
+-- subject; a first freeze derives everything, exactly as before.
+local function freeze_text(src, want_path, want, no_shift)
   -- the shift setting rides the existing .want (a RIG_FORCE re-freeze
   -- of a dialect case must observe what the gate will run); --no-shift
   -- covers the first freeze of a not-yet-declared dialect probe
@@ -1641,6 +1787,13 @@ local function freeze_text(src, want, no_shift)
       if obs.pair.kind == "consensus" then
         w[#w + 1] = "pair: agree"
       end
+    elseif run.kind == "leak" then
+      -- Card 40: the leak verdict is pinable — the freeze records the
+      -- honest verdict; the count lives in the report, not the pin
+      w[#w + 1] = "exe: leak"
+      if obs.pair.kind == "consensus" then
+        w[#w + 1] = "pair: agree"
+      end
     elseif run.kind == "ran" then
       if obs.pair.kind == "consensus" then
         if run.out == obs.pair.out then
@@ -1665,6 +1818,59 @@ local function freeze_text(src, want, no_shift)
       w[#w + 1] = "oracle: lua-fails"
     end
     lua_pins(obs, w)
+  end
+
+  -- Card 40: the preservation merge. The derived lines meet the
+  -- existing file: alm:/exe:/pair: replace their old positions (or
+  -- drop the old pins when the derivation no longer produces them),
+  -- everything else in the file stands verbatim, and a derived line
+  -- whose directive the old file already carries is suppressed in
+  -- favour of the preserved original.
+  local raw_lines = {}
+  do
+    local rf = io.open(want_path, "r")
+    if rf then
+      for line in rf:lines() do raw_lines[#raw_lines + 1] = (line:gsub("%s+$", "")) end
+      rf:close()
+    end
+  end
+  if #raw_lines > 0 then
+    local function dname(line)
+      -- the directive's word: alm:/exe:/pair:/… — an @-selector
+      -- (alm@nil=zero:) stops the word at the @ and matches nothing
+      return line:match("^([%a%d]+)%:")
+    end
+    local old_names = {}
+    for _, line in ipairs(raw_lines) do
+      local nm = dname(line)
+      if nm then old_names[nm] = true end
+    end
+    local by_name = {}
+    for _, line in ipairs(w) do
+      local nm = dname(line)
+      if nm == "alm" or nm == "exe" or nm == "pair" then by_name[nm] = line end
+    end
+    local out_lines, replaced = {}, {}
+    for _, line in ipairs(raw_lines) do
+      local nm = dname(line)
+      if nm == "alm" or nm == "exe" or nm == "pair" then
+        if by_name[nm] then
+          out_lines[#out_lines + 1] = by_name[nm]
+          replaced[nm] = true
+        end
+      else
+        out_lines[#out_lines + 1] = line
+      end
+    end
+    for _, line in ipairs(w) do
+      local nm = dname(line)
+      if nm == "alm" or nm == "exe" or nm == "pair" then
+        if not replaced[nm] then out_lines[#out_lines + 1] = line end
+      elseif not (nm and old_names[nm]) then
+        out_lines[#out_lines + 1] = line
+      end
+    end
+    w = out_lines
   end
 
   -- a successful freeze leaves no scratch behind; a dying one leaves
@@ -1836,7 +2042,7 @@ if freeze_name then
       print("SKIP   " .. n .. " — .want exists (set RIG_FORCE=1 to overwrite)")
     else
       if existing then existing:close() end
-      local text = freeze_text(CASES .. "/" .. n .. ".lua", load_want(n), no_shift)
+      local text = freeze_text(CASES .. "/" .. n .. ".lua", want_path, load_want(n), no_shift)
       local f = assert(io.open(want_path, "w"))
       f:write(text)
       f:close()

@@ -8,6 +8,8 @@
 # start-anchored pin.
 alm: accept
 exe: fatal /attempt to perform arithmetic on a nil value/
+# Card 40: the fatal fires before any print — the empty stdout pinned
+stdout: out /^$/
 oracle: lua-fails
 lua54: fails /attempt to perform arithmetic on a nil value/
 luajit: fails /attempt to perform arithmetic on a nil value/

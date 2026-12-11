@@ -11,6 +11,8 @@
 # failure wordings are pinned plain.
 alm: accept
 exe: fatal /attempt to perform arithmetic on a nil value/
+# Card 40: the printed line before the fatal, pinned (pair-none hole)
+stdout: out /^11\n$/
 oracle: lua-fails
 lua54: fails /attempt to perform arithmetic on a nil value/
 luajit: fails /attempt to perform arithmetic on a nil value/

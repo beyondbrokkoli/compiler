@@ -10,7 +10,7 @@
 # zero-render print is the default surface's standing law (D1 ruled
 # keep-the-toggle), not this card's concern.
 alm: accept
-exe: out /0/
+exe: out /^0\n$/
 oracle: lua-fails
 lua54: fails /attempt to index a nil value %(upvalue 'p'%)/
 luajit: fails /attempt to index upvalue 'p' %(a nil value%)/
