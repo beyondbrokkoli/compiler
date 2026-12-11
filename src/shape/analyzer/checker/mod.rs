@@ -109,9 +109,10 @@ pub(super) struct CheckCtx {
     // bracket reads. The nil-literal law's one opened position keys on
     // the union: a nil operand beside a read in nil_reads folds (13d
     // extended), one beside a read in probe_reads lowers the presence
-    // call. Both sets are empty on the default surface (the recorders
-    // are flag-gated), so the law's refusal holds there by
-    // construction — D1 without a second gate flag.
+    // call. Both sets record only under the gate (--nil=minimal, the
+    // default — D1's flip); under --nil=zero they are empty, so the
+    // law's refusal holds there by construction — without a second
+    // gate flag.
     pub probe_reads: BTreeSet<NodeId>,
     // Tier 3b: the two-probe eq set beside the probe set — the eq/ne
     // comparisons whose BOTH operands are bracket reads (Card 21). The

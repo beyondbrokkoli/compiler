@@ -342,7 +342,7 @@ impl<'a> IrLowerer<'a> {
         })
     }
 
-    /// The nil-tag probe (Card 25 — Q6's ruling, D1-rulings.md §3):
+    /// The nil-tag probe (Card 25 — Q6's ruling, nil.md §1):
     /// the `== nil` / `~= nil` answer for a read whose elem face is
     /// Any. A PRESENT Table<Any> cell can hold the nil VALUE — `a[0] =
     /// t[2]` with t[2] proven absent stores ALM_ANY_NIL — and the

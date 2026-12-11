@@ -731,7 +731,7 @@ impl<'a> IrLowerer<'a> {
                 ..
             } if self.any_cell_probe_eq(left, right) => {
                 // Tier 3b: the nil-tag probe face (Card 25 — Q6's
-                // ruling, D1-rulings.md §3). A PRESENT Table<Any> cell
+                // ruling, nil.md §1). A PRESENT Table<Any> cell
                 // can hold the nil VALUE — `a[0] = t[2]` with t[2]
                 // proven absent stores ALM_ANY_NIL (the nil_read
                 // consume) — and the presence answer cannot see it

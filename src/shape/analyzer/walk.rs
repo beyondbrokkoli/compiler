@@ -598,8 +598,9 @@ impl Analyzer {
                 self.check_uses(rec, obj)?;
                 self.check_uses(rec, key)?;
 
-                // The indexed-release law (D3-rulings.md §5.3, Gate 3's
-                // hygiene note): a nil LITERAL never enters a table's
+                // The indexed-release law (runtime.md §2 — D3 Gate 3's
+                // confirmed impossibility): a nil LITERAL never enters a
+                // table's
                 // cell — there is no key deletion, so the refusal is
                 // total (every elem face, both surfaces; --nil=zero
                 // refuses identically). The walk types Expr::Nil as
@@ -641,8 +642,9 @@ impl Analyzer {
                 // f(t[j]) is a Call (f(nil) is legal Lua), t[0] = -t[j]
                 // rides the unary face's own record (Card 18). Field
                 // stays out everywhere (the str lane). Gate only: the
-                // --nil=zero surface keeps the zero-render law
-                // untouched (D1's flip — the default records).
+                // --nil=zero escape hatch keeps the zero-render
+                // law untouched (the default surface records —
+                // --nil=minimal, D1's flip).
                 if self.nil_gate() && matches!(*value, Expr::Index { .. }) {
                     self.reads
                         .trap_store_read_candidates
@@ -1100,8 +1102,9 @@ impl Analyzer {
                     // load_any_nil); Present is not a tracked tier, so a
                     // present arg rides the same diamond — the runtime
                     // answer is the arbiter. Gate only: the default
-                    // --nil=zero surface keeps the zero-render law
-                    // untouched (D1's flip — the default records).
+                    // surface records (--nil=minimal, D1's flip); the
+                    // --nil=zero escape hatch keeps the zero-render
+                    // law untouched.
                     if self.nil_gate() && matches!(*e, Expr::Index { .. }) {
                         self.reads.box_read_candidates.insert(e.id());
                     }

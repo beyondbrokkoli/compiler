@@ -137,7 +137,7 @@ pub(crate) use alm_fatal;
 // gated on. The `[hole]` line that rode this macro until Card 34 (a
 // dense load with key >= border && key < span_len, the in-span hole's
 // observation probe) retired with the hole itself: under the
-// contiguous-write law (D3-rulings.md) every cell in `[0, len)` is
+// contiguous-write law (runtime.md §2) every cell in `[0, len)` is
 // written, so a span hit beyond the border measures only Run-prefix
 // lag, never a hole. Zero cost off.
 macro_rules! alm_dbgln {

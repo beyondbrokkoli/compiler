@@ -853,9 +853,10 @@ local CATALOG = {
     law = "rows index from 0; real Lua indexes tables from 1",
     closes = "--index-base=1" },
   { id = "zero-render-absent",
-    law = "under --nil=zero, an absent read renders 0, never nil "
-      .. "(compile-proven, or a runtime miss — Card 28's split moved "
-      .. "the growth tail's and the reserve hole's faces here)",
+    law = "under --nil=zero, an absent read renders the element's "
+      .. "zero, never nil (compile-proven, or a runtime miss — Card "
+      .. "28's split moved the growth tail's and the reserve hole's "
+      .. "faces here)",
     opens = "--nil=zero" },
   { id = "for-limit-exclusive",
     law = "the numeric for-limit excludes the limit; Lua runs it inclusive",
@@ -887,8 +888,8 @@ for _, e in ipairs(CATALOG) do
   -- Card 22: the `opens` family, symmetric with `closes`. A law may
   -- scope itself positively — applies only where the tokens are
   -- PRESENT — which is how `zero-render-absent` re-homed onto the
-  -- `--nil=zero` surface at the flip (Card 23; D1-rulings.md §3
-  -- amendment 2: a closes-only law cannot exclude the post-flip
+  -- `--nil=zero` surface at the flip (Card 23; nil.md §1, the
+  -- ratified sheet's amendment 2: a closes-only law cannot exclude the post-flip
   -- default lane, whose surface set is empty). `zero-render-absent`
   -- rides opens since that flip; the polarity guard below exercises
   -- the machinery so it did not land untested.
@@ -1761,7 +1762,7 @@ HAVEJIT = installed(LUAJIT)
 -- Card 1b, the channel law: the guard guards whatever the gate will
 -- grade. A tree newer than the resolved binary, or newer than the
 -- runtime that binary links, means the gate would grade a build that
--- is not this tree (STATUS 5.2 — a bare cargo build or check touches
+-- is not this tree (README.md — a bare cargo build or check touches
 -- neither the binary nor the runtime, and the gate runs the stale
 -- ones green). Two faces, because the linking splits them: the binary
 -- is crates/alm-driver's bin over the alm library and alm-abi, and it

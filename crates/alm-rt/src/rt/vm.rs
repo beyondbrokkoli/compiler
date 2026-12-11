@@ -28,13 +28,15 @@ fn abort_alloc(bytes: usize) -> ! {
     alm_fatal!("alm: table allocation of {bytes} bytes failed")
 }
 
-// The [grow] lines are Card 26's receipt (D1-rulings.md Q4's named
-// probe, exact_grow_probe.lua): one line per growth, the path named so
+// The [grow] lines are Card 26's receipt (the growth-tail probe
+// exact_grow_probe.lua named by D1 Q4 — the measured receipt in
+// docs/archive/growth-tail-design.md, the ratified decision
+// runtime.md §4): one line per growth, the path named so
 // the realloc count is a grep — the O(N²) churn claim is counted, not
 // reasoned. ALM_DBG-gated (the Card 27 visibility lane), zero behavior
 // change when the env is off; grow_vm and graduate are reached only
 // from here, so these four sites are the growth universe.
-// Card 28 (D2-rulings.md): span_grow owns `cap` — the allocated
+// Card 28 (runtime.md §4): span_grow owns `cap` — the allocated
 // capacity in elements, amortized max(want, cap*2, 8) — and no longer
 // touches `len` (the written dense extent, set_core's to maintain).
 // The lines report cap.
@@ -328,7 +330,8 @@ pub(crate) unsafe fn free_tbl(t: *mut AlmTable, keeps: &[*mut AlmTable]) {
     // FREE_POISON_ESIZE), but the Box drop at scope end hands its 64
     // bytes back to malloc, and the next table constructor revalidates
     // the chunk as its own header — a use of the released row then
-    // reads or writes the *new* table silently (STATUS 5.3 F1: four
+    // reads or writes the *new* table silently (runtime.md §6, F1's
+    // closed record: four
     // shape families, every loud fatal in the corpus one `local z =
     // {…}` away from a silent wrong answer). When the leak oracle is
     // armed, the poisoned header never returns to malloc, so no future
@@ -338,14 +341,15 @@ pub(crate) unsafe fn free_tbl(t: *mut AlmTable, keeps: &[*mut AlmTable]) {
     // validation, so the deliberate leak is invisible to the leak
     // oracle. Cost: 80 bytes per freed table for the process life
     // (the 64-byte header in its 80-byte glibc chunk, measured at
-    // Card 28 — D2-rulings.md §2),
+    // Card 28 — runtime.md §4),
     // oracle mode only.
     //
     // The oracle's switch, measured: the operating leak oracle is
     // exit_report (alm_tenant.c), installed by install_exit_report on
     // the first successful alm_async_exec_register — not alm_tbl_new's
     // `id == -1` atexit(alm_leak_check), which is the
-    // registration-failed path (cards.md Card 2 named that line; the
+    // registration-failed path (docs/archive/cards.md, the ledger —
+    // Card 2 named that line; the
     // correction is measured — an exe run registers as slot 0).
     // Armed therefore means: an exec registered on this thread at all.
     if current_exec_id() != EXEC_UNREGISTERED {

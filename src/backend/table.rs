@@ -477,7 +477,8 @@ pub(super) fn emit_table_set_fast<E: Repr>(
     }
 }
 
-// The fast store's inline dense arm (Card 28, D2-rulings.md): the
+// The fast store's inline dense arm (Card 28, runtime.md §4 — the
+// cap/span_len split): the
 // cell write PLUS the written-extent maintenance. `len` is span_len —
 // the highest written dense index + 1, the bound every read predicate
 // — and this arm bypasses set_core (the whole point of the envelope

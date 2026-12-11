@@ -2,8 +2,9 @@
 //! statement-order unions — the written const keys, the dynamic-write
 //! kill, the escape kill — and the read candidates proven absent against
 //! the converged maps after the walk's fixpoint. Everything here is
-//! gated on the flag: the default surface records nothing and sees
-//! nothing (the design's ungated movement is deferred to D1).
+//! gated on the flag: the recorders run on the DEFAULT surface
+//! (--nil=minimal, D1's flip); --nil=zero, the escape hatch, records
+//! nothing and sees nothing (it keeps the zero-render law).
 
 use super::facts::NilKey;
 use super::{Analyzer, GhostKey};
@@ -161,8 +162,10 @@ impl Analyzer {
     /// The post-fixpoint evaluation: a candidate read is in nil_reads
     /// when every (site, key) pair still proves absence — not escaped,
     /// no dynamic write in the key's lane, the key unwritten. The
-    /// accumulators are empty on the default surface (every recorder is
-    /// gated), so the evaluation needs no gate of its own. Sites resolve
+    /// recorders are gated on --nil=minimal (the default surface
+    /// records — D1's flip); under --nil=zero the accumulators stay
+    /// empty and the evaluation trivially returns nothing, so it needs
+    /// no gate of its own. Sites resolve
     /// HERE, against the converged lattice: a root/boundary sentinel or
     /// a ghost without a site fails its pair, and one failing pair kills
     /// the whole read.

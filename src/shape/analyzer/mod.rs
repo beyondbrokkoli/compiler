@@ -292,7 +292,7 @@ struct ReadSideState {
     user_store_sites: BTreeSet<usize>,
     boundary_fed: BTreeSet<usize>,
     // the Absent fact's accumulators (Card 13c) — gated on --nil=minimal,
-    // see nil.rs; empty on the default surface
+    // see nil.rs; empty under --nil=zero (the default records — D1's flip)
     nil_written_int: BTreeMap<usize, BTreeSet<i64>>,
     nil_written_str: BTreeMap<usize, BTreeSet<String>>,
     nil_dyn_int: BTreeSet<usize>,
@@ -306,7 +306,7 @@ struct ReadSideState {
     trap_read_candidates: BTreeSet<NodeId>,
     // Tier 3b-iv: the store face's bracket reads — the store's direct
     // RHS (see facts.rs trap_store_reads) — gated on --nil=minimal,
-    // empty on the default surface. The value carries the
+    // empty under --nil=zero (the default records — D1's flip). The value carries the
     // destination's RAW site set (roots/ghosts resolve at evaluation
     // time, the nil_read_candidates discipline): the destination gate
     // (Q10's amendment) reads the CONVERGED lattice, not the
@@ -314,7 +314,7 @@ struct ReadSideState {
     trap_store_read_candidates: BTreeMap<NodeId, BTreeSet<usize>>,
     // Tier 3b-i: the eq probe's bracket reads — the nil literal's
     // sibling under == / ~= (see facts.rs probe_reads) — gated on
-    // --nil=minimal, empty on the default surface
+    // --nil=minimal, empty under --nil=zero (the default records — D1's flip)
     probe_read_candidates: BTreeSet<NodeId>,
     // Tier 3b: the guarded value's eq-scalar face — the bracket reads
     // whose == / ~= sibling is a never-nil scalar-or-table (see
@@ -324,11 +324,11 @@ struct ReadSideState {
     // Tier 3b: the box-on-exit face's print-side bracket reads —
     // print's direct bracket args (see facts.rs box_exit_reads; the
     // store side routes from trap_store_read_candidates at evaluation)
-    // — gated on --nil=minimal, empty on the default surface
+    // — gated on --nil=minimal, empty under --nil=zero (the default records — D1's flip)
     box_read_candidates: BTreeSet<NodeId>,
     // Tier 3b: the two-probe eq — the eq/ne comparisons whose BOTH
     // operands are bracket reads (see facts.rs two_probe_eqs) — gated
-    // on --nil=minimal, empty on the default surface. The value carries
+    // on --nil=minimal, empty under --nil=zero (the default records — D1's flip). The value carries
     // the two operand nodes: the evaluation reads their nil_reads
     // membership (both absent stays out — the 13d fold's own arm).
     two_probe_eq_candidates: BTreeMap<NodeId, (NodeId, NodeId)>,

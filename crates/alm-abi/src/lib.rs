@@ -255,7 +255,7 @@ pub fn classify_word(w: &[u8]) -> AnyWord {
     AnyWord::Str
 }
 
-// Card 28 (D2-rulings.md): the header grew 56 → 64 for `cap` — the
+// Card 28 (runtime.md §1): the header grew 56 → 64 for `cap` — the
 // allocated capacity in elements, amortized by `span_grow` via
 // max(want, cap*2, 8). `len` is the written dense extent (span_len):
 // the read predicates bound on it, `set_core` maintains it, and

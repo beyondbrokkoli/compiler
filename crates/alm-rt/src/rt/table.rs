@@ -146,7 +146,7 @@ pub unsafe extern "C" fn alm_tbl_len(t: *const AlmTable) -> i64 {
 // this symbol stays value-blind, the runtime stays policy-free).
 //
 // The predicate is the span's writtenness itself since the
-// contiguous-write law (D3-rulings.md): every cell in `[0, len)` is
+// contiguous-write law (runtime.md §2): every cell in `[0, len)` is
 // written (a jump write parks instead of advancing `len`), so
 // `0 <= key < len` IS present — consulted BEFORE the overflow map,
 // because a parked key below `len` is stale by construction (the fast
@@ -545,7 +545,7 @@ unsafe fn set_core<C: CellRepr>(
         return;
     }
 
-    // The contiguous-write law (D3-rulings.md, Card 34): a store whose
+    // The contiguous-write law (runtime.md §2, Card 34): a store whose
     // key jumps past the written extent PARKS in the overflow map
     // instead of advancing `len` — previously every in-range store
     // advanced `len` to `index + 1`, and the slots it skipped stayed
@@ -603,7 +603,7 @@ unsafe fn set_core<C: CellRepr>(
     }
 }
 
-// The catch-up drain (Q3's ruling — D3-rulings.md Q3a, the reverse and
+// The catch-up drain (Q3's ruling — runtime.md §3, the reverse and
 // out-of-order fill's healer): an append that reached the doorstep of
 // a parked run pulls the run's consecutive keys back into the span. A
 // reverse fill parks every store above the cursor, then appends at 0 —
@@ -778,7 +778,7 @@ pub(crate) unsafe fn get_core<C: CellRepr>(t: *mut AlmTable, index: i64) -> C {
         };
     }
 
-    // The contiguous-write law (D3-rulings.md): every cell in
+    // The contiguous-write law (runtime.md §2): every cell in
     // `[0, len)` is written, so the span predicate IS presence — it is
     // consulted BEFORE the overflow map, because a parked key below
     // `len` is stale by construction (the fast lane's raw stores cover
@@ -805,11 +805,11 @@ pub(crate) unsafe fn get_core<C: CellRepr>(t: *mut AlmTable, index: i64) -> C {
 // trap's universe — documented, not accidental: the null-table zero
 // (this entry inherits the macro's null->0, matching get_core). The
 // interior dense gap LEFT the trap's universe with the contiguous-
-// write law (D3-rulings.md): a jump write parks instead of advancing
+// write law (runtime.md §2): a jump write parks instead of advancing
 // `len`, so `[0, len)` is fully written and the span predicate is
 // presence-exact — the trap's miss set is exactly the get's miss set,
 // both faces of one law. The growth tail and the reserve hole left
-// this residual with Card 28's cap/span_len split (D2-rulings.md):
+// this residual with Card 28's cap/span_len split (runtime.md §4):
 // `len` is the written extent, so reads past it die HERE — the tail
 // now traps exactly like an out-of-span read. The off-by-one class —
 // the loop that reads past the end — is exactly `index >= tbl.len` and

@@ -394,7 +394,8 @@ impl Analyzer {
         // a stored table escapes at the store, a row fails the Tbl
         // filter below) or is the constructor itself, so the exclusion
         // costs no proof the walk could actually make.
-        // The Field consume micro-card (D1 exit criterion 3, 12-09)
+        // The Field consume micro-card (D1 exit criterion 3, closed —
+        // docs/archive/A1-nil-design.md)
         // widened the consume to dot reads — the checker's Field arm
         // types the proven-absent read Any and the lowerer's Field arm
         // mints load_any_nil — so the old second exclusion (only
@@ -848,8 +849,9 @@ impl Analyzer {
                         // zero-fills, so no present cell ever traps).
                         // Equality stays out: it is the nil-probe
                         // row, not the trap row. Gate only: the
-                        // --nil=zero surface keeps the zero-render law
-                        // untouched (D1's flip — the default records).
+                        // --nil=zero escape hatch keeps the zero-render
+                        // law untouched (the default surface records —
+                        // --nil=minimal, D1's flip).
                         if self.nil_gate() {
                             for e in [left, right] {
                                 if matches!(**e, Expr::Index { .. }) {
@@ -874,10 +876,10 @@ impl Analyzer {
                         // collide with the fold ruling. Field stays out:
                         // the str lane's key-lane check eats a dot read;
                         // an absent dot read folds through nil_reads
-                        // alone. Gate only: the --nil=zero surface keeps
-                        // the release-only nil-literal law untouched
-                        // (D1's flip — the default opens it for the
-                        // probe's union).
+                        // alone. Gate only: the --nil=zero escape hatch
+                        // keeps the release-only nil-literal law
+                        // untouched (the default surface opens it for
+                        // the probe's union — --nil=minimal, D1's flip).
                         if self.nil_gate() {
                             for (e, other) in [(left, right), (right, left)] {
                                 if matches!(**e, Expr::Index { .. })
@@ -907,8 +909,9 @@ impl Analyzer {
                         // record below (the fold's read-sibling residual
                         // closed there). Field stays out
                         // everywhere (the str lane). Gate only: the
-                        // --nil=zero surface keeps the zero-render law
-                        // untouched (D1's flip — the default records).
+                        // --nil=zero escape hatch keeps the zero-render
+                        // law untouched (the default surface records —
+                        // --nil=minimal, D1's flip).
                         if self.nil_gate() {
                             for (e, other, other_ty) in [(left, right, &rt), (right, left, &lt)] {
                                 if matches!(**e, Expr::Index { .. })
@@ -936,9 +939,10 @@ impl Analyzer {
                         // mixed reduction (exactly one absent — the
                         // absent side IS the nil value, 13d's law) are
                         // the card's shapes. Field stays out (the str
-                        // lane). Gate only: the --nil=zero surface keeps
-                        // the zero-render law untouched (D1's flip — the
-                        // default records).
+                        // lane). Gate only: the --nil=zero escape hatch
+                        // keeps the zero-render law untouched (the
+                        // default surface records — --nil=minimal,
+                        // D1's flip).
                         if self.nil_gate()
                             && matches!(**left, Expr::Index { .. })
                             && matches!(**right, Expr::Index { .. })
@@ -998,8 +1002,9 @@ impl Analyzer {
                         // legal Lua that may return a number without
                         // arithmetic on its arg. Field stays out
                         // everywhere (the str lane). Gate only: the
-                        // --nil=zero surface keeps the zero-render law
-                        // untouched (D1's flip — the default records).
+                        // --nil=zero escape hatch keeps the zero-render
+                        // law untouched (the default surface records —
+                        // --nil=minimal, D1's flip).
                         if self.nil_gate() && matches!(**expr, Expr::Index { .. }) {
                             self.reads.trap_read_candidates.insert(expr.id());
                         }

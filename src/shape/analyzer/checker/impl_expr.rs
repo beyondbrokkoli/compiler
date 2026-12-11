@@ -156,11 +156,12 @@ impl Checker {
                 // read IS the nil value on every path, 13d extended) or
                 // probe_reads (the probe — Indeterminate or Present, the
                 // runtime arbitrates presence through alm_tbl_has). Both
-                // sets are empty on the default surface, so every other
-                // position — and the whole comparison on the default
-                // lane — keeps the law's own refusal below: the surface
-                // stays byte-identical (D1) and the law stays
-                // release-only, never a blanket Nil ban. `nil == nil`
+                // sets are empty under --nil=zero, so every position
+                // there — and the whole comparison on that lane — keeps
+                // the law's own refusal below; on the default lane only
+                // the opened positions accept (the fold and the probe):
+                // the law stays release-only, never a blanket Nil ban
+                // (D1's flip). `nil == nil`
                 // falls through too (no read sibling, no fact).
                 if matches!(op, BinOp::Equal | BinOp::NotEqual)
                     && matches!(**left, Expr::Nil { .. }) != matches!(**right, Expr::Nil { .. })
