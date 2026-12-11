@@ -580,7 +580,8 @@ unsafe fn set_core<C: CellRepr>(
     // `0 <= index < len` presence-exact for integer keys. The growth
     // tail (cap beyond span_len) and the reserve hole (reserve bumps
     // cap only) keep answering ABSENT at the read predicates (Card 28).
-    if index == tbl.len {
+    let appended = index == tbl.len;
+    if appended {
         tbl.len = index.saturating_add(1);
     }
     let ptr = unsafe { tbl.data.add(index as usize * C::ESIZE) };
@@ -596,6 +597,55 @@ unsafe fn set_core<C: CellRepr>(
         {
             unsafe { reclaim_displaced_child::<C>(tbl, C::from_lane(parked), cell, keeps) };
         }
+        if appended {
+            unsafe { drain_parked_run::<C>(tbl) };
+        }
+    }
+}
+
+// The catch-up drain (Q3's ruling — D3-rulings.md Q3a, the reverse and
+// out-of-order fill's healer): an append that reached the doorstep of
+// a parked run pulls the run's consecutive keys back into the span. A
+// reverse fill parks every store above the cursor, then appends at 0 —
+// before the drain the whole written extent lived in the map and every
+// later read paid a hash lookup; after it the table is one flat span
+// again. Pure perf, zero semantic change, rt_abi untouched:
+//
+// - The map is probed by the EXACT integer key `len`, so the
+//   string-key face of the shared map is structurally unreachable —
+//   the tag makes str keys a disjoint key space (no is_str_key filter
+//   needed on the probe itself).
+// - Ownership MOVES with the lane — no reclaim_displaced_child: the
+//   parked row is not displaced, it is re-housed. The span slot it
+//   lands in sat beyond the written extent (`len` is monotone and the
+//   park rule kept every store above it out of the span), so there is
+//   no displaced child to free and the lane is the whole cell.
+// - `border` stays untouched: the parks stamped it at park time (the
+//   park branch's own stamp_border), and the drain adds nothing the
+//   parks have not already said — `--len=run`'s `#` semantics are
+//   byte-identical.
+// - `span_grow` per key is amortized O(1) (it doubles), and `tbl.data`
+//   is re-read after every grow.
+unsafe fn drain_parked_run<C: CellRepr>(tbl: &mut AlmTable) {
+    debug_assert!(matches!(tbl.mode, TableMode::Dense));
+    if tbl.sparse_map.is_null() {
+        return;
+    }
+    let mut len = tbl.len;
+    // Edition 2024 rescopes the scrutinee's temporaries before the body
+    // runs — the map borrow is gone by the time span_grow takes its
+    // own &mut AlmTable, so the raw-pointer deref never aliases it
+    // (miri's stacked-borrows leg verifies the shape). The checked_add
+    // rides BEFORE the remove in the chain: a failed add ends the loop
+    // with the map untouched, never a removed lane dropped.
+    while let Some(next) = len.checked_add(1)
+        && let Some(lane) = (unsafe { (*tbl.sparse_map).remove(&len) })
+    {
+        unsafe { span_grow(tbl, next) };
+        let ptr = unsafe { tbl.data.add(len as usize * C::ESIZE) };
+        unsafe { C::store_span(ptr, C::from_lane(lane)) };
+        len = next;
+        tbl.len = next;
     }
 }
 
