@@ -136,6 +136,14 @@ pub struct IrLowerer<'a> {
     // poison-suppressed (the facts' poisoned_cell_frees gate).
     cell_contents: BTreeMap<RegId, (usize, String, Ty)>,
     scope_cells: Vec<BTreeSet<RegId>>,
+    // Card 42b: the inclusive-for latch. The numeric-for desugar latches
+    // the bound as `for$limit` (lim + 1) and guards on it; the lexer
+    // rejects `$`, so the name is unwritable by a program and the decl is
+    // desugar-guaranteed. The map carries the latch add's two operands
+    // (lim, lim+1) from the decl to the While arm's wrapped-path fork.
+    // Every new for replaces the entry and only a guard naming the latch
+    // reads one — no stale read is constructible.
+    for_latches: BTreeMap<String, (RegId, RegId)>,
     // same-scope shadows archive the displaced Local under its
     // generation: a capture pinned at a closure's creation still reads
     // the binding it saw, even after a Lua-legal redeclaration

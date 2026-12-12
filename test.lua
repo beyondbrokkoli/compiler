@@ -269,13 +269,13 @@ local function decode_exit(ok, kind, code)
 end
 
 local seq = 0
-local function exec(dir, cmd)
+local function exec(dir, cmd, tmo)
   ensure_scratch()
   seq = seq + 1
   local out = SCRATCH .. "/out." .. PID .. "." .. seq
   local errf = SCRATCH .. "/err." .. PID .. "." .. seq
   local ok, kind, code = os.execute(string.format(
-    "cd %s && timeout -k 1 %d %s >%s 2>%s", shq(dir), TMO, cmd, shq(out), shq(errf)))
+    "cd %s && timeout -k 1 %d %s >%s 2>%s", shq(dir), tmo or TMO, cmd, shq(out), shq(errf)))
   local rf, ef = io.open(out, "r"), io.open(errf, "r")
   local o = rf and rf:read("*a") or ""
   local e = ef and ef:read("*a") or ""
@@ -314,13 +314,17 @@ local function bit(i, k) return math.floor(i / 2 ^ (k - 1)) % 2 end
 -- lane, the flags the preset implies — so this must track presets.rs;
 -- combos()'s matrix preset lanes stay the fixed lua5.4/luajit pair,
 -- never an iteration over this table).
+-- Card 42b rider (Patch C): the presets imply --dynamic=any — presets.rs
+-- mints DynamicMode::Any for all three and cli.rs's HELP documents it.
+-- The table must match, or a dynamic-token law misclassifies every
+-- preset lane.
 local PRESET_IMPLIED = {
   ["--compat=alm"] = { "--index-base=0", "--for-limit=exclusive", "--len=reserve",
-    "--floor-div=allow", "--div=const", "--nil=minimal" },
+    "--floor-div=allow", "--div=const", "--nil=minimal", "--dynamic=any" },
   ["--compat=lua5.4"] = { "--index-base=1", "--for-limit=inclusive", "--len=run",
-    "--floor-div=allow", "--div=runtime", "--nil=minimal" },
+    "--floor-div=allow", "--div=runtime", "--nil=minimal", "--dynamic=any" },
   ["--compat=luajit"] = { "--index-base=1", "--for-limit=inclusive", "--len=run",
-    "--floor-div=refuse", "--div=runtime", "--nil=minimal" },
+    "--floor-div=refuse", "--div=runtime", "--nil=minimal", "--dynamic=any" },
 }
 
 local function combos(mode)
@@ -485,8 +489,10 @@ local function alm_run(src, flags, dir, libspec)
   return { kind = "ran", out = rr.out, err = rr.err, liberr = liberr }
 end
 
-local function interp(bin, src)
-  local r = exec(CASES, shq(bin) .. " " .. shq(src))
+local function interp(bin, src, tmo)
+  -- Card 42b rider (Patch A): a pinned interpreter timeout re-verifies
+  -- the hang at a 1s cap instead of burning RIG_TIMEOUT every gate.
+  local r = exec(CASES, shq(bin) .. " " .. shq(src), tmo)
   if r.code == 124 then return { kind = "timeout", out = r.out, err = r.err } end
   if r.code >= 128 then return { kind = "crash", out = r.out, err = r.err } end
   if r.code ~= 0 then return { kind = "fails", out = r.out, err = r.err } end
@@ -1312,7 +1318,9 @@ local function load_want(name)
         w.liberr = p
       elseif key == "lua54" or key == "luajit" then
         local slot = key == "lua54" and "l54" or "ljit"
-        if rest == "runs" then w[slot] = "runs"
+        -- Card 42b rider (Patch A): `timeout` pins a known interpreter
+        -- hang; the gate re-verifies it at the 1s cap.
+        if rest == "runs" or rest == "timeout" then w[slot] = rest
         else
           local kind, p = rest:match("^(%a+)%s+/(.*)/$")
           if not kind or (kind ~= "out" and kind ~= "fails") then bad() end
@@ -1401,7 +1409,7 @@ local function verdict_of(check, run, pair, surface, check_only, pinned, lane_pi
   return "split:?"
 end
 
-local function observe(name, src, arb, luaarb, lanes, check_only, pinned, pinned_at, libspec)
+local function observe(name, src, arb, luaarb, lanes, check_only, pinned, pinned_at, libspec, want)
   ensure_scratch()
   -- the workdir is PID-scoped and wiped at the start of every observe;
   -- whether it survives the case is the caller's law (a red case keeps
@@ -1420,8 +1428,12 @@ local function observe(name, src, arb, luaarb, lanes, check_only, pinned, pinned
   -- distinguished: both failing the source (a case property, needs
   -- `oracle: lua-fails`) vs an interpreter missing (environment).
   local luasrc = luaarb or arb
-  local l54 = HAVE54 and interp(LUA54, luasrc) or nil
-  local ljit = HAVEJIT and interp(LUAJIT, luasrc) or nil
+  -- Card 42b rider (Patch A): a pinned interpreter timeout still
+  -- verifies the hang, at a 1s cap instead of RIG_TIMEOUT.
+  local tmo54 = (want and want.l54 == "timeout") and math.min(TMO, 1) or nil
+  local tmojit = (want and want.ljit == "timeout") and math.min(TMO, 1) or nil
+  local l54 = HAVE54 and interp(LUA54, luasrc, tmo54) or nil
+  local ljit = HAVEJIT and interp(LUAJIT, luasrc, tmojit) or nil
   local pair
   if l54 and ljit then
     if l54.kind == "ran" and ljit.kind == "ran" then
@@ -1471,6 +1483,11 @@ local function judge_lua_slot(want, slot, res, label, add)
   end
   if kind == "runs" and res.kind ~= "ran" then
     add(label .. ": runs — but it failed:\n" .. (res.err or ""))
+  elseif kind == "timeout" then
+    if res.kind ~= "timeout" then
+      add(label .. ": timeout — observed " .. res.kind .. ":\n"
+        .. (res.err ~= "" and res.err or res.out or ""))
+    end
   elseif kind == "out" then
     if res.kind ~= "ran" then
       add(label .. ": out /" .. patv .. "/ — but it failed:\n" .. (res.err or ""))
@@ -1662,6 +1679,22 @@ local function judge(want, obs, check_only, add, note)
   judge_lua_slot(want, "l54", obs.l54, "lua54", add)
   judge_lua_slot(want, "ljit", obs.ljit, "luajit", add)
 
+  -- Card 42b rider (Patch A): an interpreter timeout or crash on an
+  -- unpinned slot is a fact, never a silent sole-survivor consensus.
+  -- A pinned slot is the judge's already (one report per slot), and
+  -- `pair:` grades the pair-none spelling — this catches the
+  -- one-survivor hole. No double-reporting: only unpinned slots.
+  for _, s in ipairs({ { "lua54", "l54", obs.l54 }, { "luajit", "ljit", obs.ljit } }) do
+    local res = s[3]
+    if res and want[s[2]] == nil
+      and (res.kind == "timeout" or res.kind == "crash") then
+      add(s[1] .. ": unexpected " .. res.kind
+        .. (res.kind == "timeout"
+          and " — pin `" .. s[1] .. ": timeout` if this is a known interpreter hang"
+          or ""))
+    end
+  end
+
   if want.pair then
     local have = obs.pair.kind == "consensus" and "agree"
       or obs.pair.kind == "pair-split" and "split" or nil
@@ -1692,7 +1725,10 @@ local function judge(want, obs, check_only, add, note)
 
   if want.stable == "agree" then
     for _, dt in ipairs(obs.details) do
-      if dt.v ~= "agree" then
+      -- Card 42b rider (Patch B): agree-one (a sole surviving
+      -- interpreter) is still an agreement — the verdict is tallied
+      -- apart, never a split.
+      if dt.v ~= "agree" and dt.v ~= "agree-one" then
         add("stable: agree — lane [" .. dt.combo.label .. "] is " .. dt.v)
       end
     end
@@ -1808,6 +1844,11 @@ local function lua_pins(obs, w)
         -- Card 40: the whole stdout, like the exe pins — the Luas
         -- arbitrate each other here too, and a second line is a fact
         w[#w + 1] = s[1] .. ": out /" .. out_pin_pattern(s[2].out) .. "/"
+      elseif s[2].kind == "timeout" then
+        -- Card 42b rider (Patch A): a hung interpreter is pinnable —
+        -- the freeze records the hang; the gate re-verifies it at the
+        -- 1s cap
+        w[#w + 1] = s[1] .. ": timeout"
       else
         local fc = fail_core(s[2].err or "")
         if fc ~= "" then
@@ -1833,7 +1874,7 @@ local function freeze_text(src, want_path, want, no_shift)
   local arb = shifton and write_shifted(src, "__freeze") or src
   local luaarb = luaarb_for(arb, src, shifton, "__freeze")
   local obs = observe("__freeze", src, arb, luaarb, combos("off"), false, nil, nil,
-    want and want.lib or nil)
+    want and want.lib or nil, want)
   local d = obs.details[1]
   local w = {}
   -- record the mode observed: a re-freeze of a dialect case must not
@@ -2180,7 +2221,7 @@ for _, n in ipairs(names) do
     end
   end
   local obs = observe(n, src, arb, luaarb, lanedef, check_only, pinned,
-    want and want.split_at or nil, want and want.lib or nil)
+    want and want.split_at or nil, want and want.lib or nil, want)
   lanes_total = lanes_total + #obs.details
 
   local problems, notes = {}, {}

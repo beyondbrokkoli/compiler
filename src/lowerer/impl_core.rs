@@ -36,6 +36,7 @@ impl<'a> IrLowerer<'a> {
                 .flat_map(|m| m.iter().map(|(n, &d)| (d, n.clone())))
                 .collect(),
             scope_cells: vec![BTreeSet::new()],
+            for_latches: BTreeMap::new(),
             shadowed: BTreeMap::new(),
             cur_stmt: None,
         }

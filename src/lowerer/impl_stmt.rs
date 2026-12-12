@@ -1,6 +1,7 @@
 use super::bridges::{FastProof, StoreLane, choose_store_lane};
 use super::collectors::{as_ident, find_moved_names, find_mutated_vars};
 use super::*;
+use crate::ir::cell::NumRegs;
 use crate::surface::LenMode;
 
 impl<'a> IrLowerer<'a> {
@@ -70,6 +71,30 @@ impl<'a> IrLowerer<'a> {
                         }
                     };
                     bindings.push((reg, ty, LayoutVerdict::default()));
+                }
+                // Card 42b: the inclusive-for latch stash. The desugar's
+                // bound decl is `local for$limit = lim + 1`; the add's
+                // target is the binding register and its left operand the
+                // original limit. The While arm forks on the wrapped add
+                // (lim == i64::MAX) below the analyzer.
+                if names.len() == 1 && names[0] == "for$limit" {
+                    let reg = bindings[0].0;
+                    let lim = self.blocks[self.current_block]
+                        .instrs
+                        .iter()
+                        .rev()
+                        .find_map(|ins| match ins.view() {
+                            Instr::Add(NumRegs::Int { target, left, .. })
+                                if target.id == reg.id() =>
+                            {
+                                Some(left.id)
+                            }
+                            _ => None,
+                        });
+                    if let Some(lim) = lim {
+                        self.for_latches
+                            .insert("for$limit".to_string(), (lim, reg.id()));
+                    }
                 }
                 self.emit_rebind_releases(stmt, false)?;
                 if let Some(names) = self.shape.rebind_frees.get(&stmt.id()) {
@@ -427,6 +452,51 @@ impl<'a> IrLowerer<'a> {
                     } if plan.is_some() => Some(bound_expr),
                     _ => None,
                 };
+                // Card 42b: the wrapped-path fork. The inclusive-for's
+                // latch add (`for$limit` = lim + 1) wraps at lim ==
+                // i64::MAX and the ordinary guard dies early — at MAX the
+                // loop runs 0 times where lua5.4 runs the limit inclusive
+                // (the Luas do not agree at MAX: luajit hangs, its f64
+                // counter absorbing the step at 2^63). The fork re-derives
+                // the loop's continuation below the analyzer: %w selects
+                // once per loop between today's form and a true-guard +
+                // pre-increment `i == lim` exit form. The AST the analyzer
+                // saw is untouched by construction.
+                let fork: Option<(String, RegId, RegId)> = match condition {
+                    Expr::BinaryOp {
+                        op: BinOp::LessThan,
+                        left,
+                        right,
+                        ..
+                    } => {
+                        let guard = as_ident(left);
+                        let latch = as_ident(right).filter(|n| *n == "for$limit");
+                        match (guard, latch) {
+                            (Some(g), Some(l)) => self
+                                .for_latches
+                                .get(l)
+                                .map(|&(lim, fl)| (g.to_string(), lim, fl)),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                };
+                let w_reg: Option<RegId> = fork.as_ref().map(|(_, lim, fl)| {
+                    let w = self.next_reg();
+                    // wrapped ⟺ lim + 1 < lim — true iff the latch add
+                    // wrapped, i.e. iff lim == i64::MAX.
+                    self.cmp3(
+                        bridges::less,
+                        w,
+                        Reg::<Int>::new(*fl),
+                        Reg::<Int>::new(*lim),
+                    );
+                    w
+                });
+                let mut fork_header_n: Option<BlockId> = None;
+                let mut fork_step_w: Option<BlockId> = None;
+                let mut fork_step_w_go: Option<BlockId> = None;
+                let mut fork_fatal: Option<BlockId> = None;
                 let mut conv_bound_reg: Option<Reg<Int>> = None;
                 let mut reserve_bound_reg: Option<Reg<Int>> = None;
                 let mut reserve_offset_reg: Option<Reg<Int>> = None;
@@ -435,6 +505,7 @@ impl<'a> IrLowerer<'a> {
                 // replays (entry < bound is the loop-ran-at-least-once
                 // law).
                 let mut guard_entry_reg: Option<Reg<Int>> = None;
+                let mut header_entry = pre_header;
                 if let (Some((guard, plan)), Some(bound_expr)) = (&plan, conv_bound) {
                     let saved_scopes = self.scopes.clone();
                     let TypedReg { reg: b_any, .. } = self.lower_expr(bound_expr, None)?;
@@ -443,6 +514,46 @@ impl<'a> IrLowerer<'a> {
                     conv_bound_reg = Some(b_reg);
                     reserve_bound_reg = Some(b_reg);
                     guard_entry_reg = Some(int_of(self.read_var(guard)?.reg)?);
+                    if let Some(w) = w_reg {
+                        // Card 42b: the wrapped fill's gate. The reserve
+                        // bound is the latch (lim + 1) — at lim == MAX it
+                        // wraps to MIN, and a MIN bound reads as a clean
+                        // no-op reserve (span_grow declines negative
+                        // wants) while the plan's fast stores still assume
+                        // the stamp: the P1-class write. The wrapped path
+                        // therefore dies loudly on the existing
+                        // reserve-overflow fatal before the loop runs —
+                        // which also keeps Card 29's exit-seal extent
+                        // arithmetic off the wrapped edge. Inverted
+                        // 0-iteration loops (a negative bound, %w false)
+                        // keep today's clean no-op reserve.
+                        let fatal_block = self.new_block();
+                        let gate_block = self.new_block();
+                        self.terminate(Terminator::Branch {
+                            cond: Reg::new(w),
+                            true_block: fatal_block,
+                            false_block: gate_block,
+                        });
+                        self.current_block = fatal_block;
+                        for name in &plan.pre_header {
+                            if plan.pre_satisfied.contains(name) {
+                                continue;
+                            }
+                            let t_reg = ptr_of(self.read_var(name)?.reg)?;
+                            let big = self.next_reg();
+                            self.emit(bridges::load_int(Reg::new(big), i64::MAX));
+                            let big_off = self.next_reg();
+                            self.emit(bridges::load_int(Reg::new(big_off), i64::MAX));
+                            self.emit_table_reserve(t_reg, Reg::new(big), Some(Reg::new(big_off)));
+                        }
+                        // the callee never returns past the overflow
+                        // fatal; the dead edge into the exit keeps the CFG
+                        // total (the recorded #7-class dead phi pred)
+                        self.terminate(Terminator::Jump(exit_block));
+                        self.current_block = gate_block;
+                        header_entry = gate_block;
+                        fork_fatal = Some(fatal_block);
+                    }
                     if let Some(off) = plan.key_offset.filter(|off| *off != 0) {
                         let k_reg = self.next_reg();
                         self.emit(bridges::load_int(Reg::new(k_reg), off));
@@ -459,16 +570,22 @@ impl<'a> IrLowerer<'a> {
                 }
 
                 let mut phis: Vec<(String, RegId, LayoutVerdict)> = Vec::new();
+                let mut pre_entries: Vec<(AnyReg, Ty, LayoutVerdict)> = Vec::new();
 
                 self.terminate(Terminator::Jump(header_block));
                 self.current_block = header_block;
 
                 for (var, pre_loop_local) in phi_order {
                     let phi_reg = self.next_reg();
+                    pre_entries.push((
+                        pre_loop_local.reg,
+                        pre_loop_local.ty.clone(),
+                        pre_loop_local.layout,
+                    ));
                     self.emit(bridges::phi(
                         repr_of(&pre_loop_local.ty),
                         phi_reg,
-                        vec![(pre_header, pre_loop_local.reg)],
+                        vec![(header_entry, pre_loop_local.reg)],
                     ));
                     self.update_var(
                         &var,
@@ -489,6 +606,19 @@ impl<'a> IrLowerer<'a> {
                     self.emit_cond_temp_frees(stmt);
                     r
                 };
+                if let Some(w) = w_reg {
+                    // Card 42b: wrapped — enter unconditionally (start <=
+                    // lim always holds at lim == i64::MAX); normal — the
+                    // ordinary guard, byte-identical to today's.
+                    let header_n = self.new_block();
+                    self.terminate(Terminator::Branch {
+                        cond: Reg::new(w),
+                        true_block: body_block,
+                        false_block: header_n,
+                    });
+                    self.current_block = header_n;
+                    fork_header_n = Some(header_n);
+                }
                 self.terminate(Terminator::Branch {
                     cond: cond_reg,
                     true_block: body_block,
@@ -519,8 +649,52 @@ impl<'a> IrLowerer<'a> {
                     scope_base: self.scope_cells.len(),
                 });
                 self.current_block = body_block;
+                // Card 42b: the fork intercepts the desugar's step (the
+                // body's last statement, shape-guaranteed by the desugar) —
+                // it is re-emitted per step path after the body instead.
+                let step: Option<(&str, SourceLoc)> = match (&fork, body.last()) {
+                    (
+                        Some((guard, _, _)),
+                        Some(Stmt::Assignment {
+                            name,
+                            loc,
+                            expr:
+                                Expr::BinaryOp {
+                                    op: BinOp::Add,
+                                    left,
+                                    right,
+                                    ..
+                                },
+                            ..
+                        }),
+                    ) if name.as_str() == guard
+                        && matches!(
+                            left.as_ref(),
+                            Expr::Identifier { name: g, .. } if g == guard
+                        )
+                        && matches!(right.as_ref(), Expr::Integer { value: 1, .. }) =>
+                    {
+                        Some((
+                            guard,
+                            SourceLoc {
+                                line: loc.line,
+                                col: loc.col,
+                            },
+                        ))
+                    }
+                    (Some(_), _) => panic!(
+                        "Card 42b: a latch-guarded While's last body statement is not \
+                         the desugar's step — the shape is desugar-guaranteed"
+                    ),
+                    _ => None,
+                };
+                let body_run: &[Stmt] = if step.is_some() {
+                    &body[..body.len() - 1]
+                } else {
+                    body
+                };
                 self.in_block(|an| {
-                    for s in body {
+                    for s in body_run {
                         an.lower_stmt(s)?;
                     }
                     an.emit_scope_frees((stmt.id(), 0))
@@ -534,13 +708,113 @@ impl<'a> IrLowerer<'a> {
                     .expect("while lowered its body with the BreakCtx pushed");
 
                 let end_of_body = self.current_block;
-                self.terminate(Terminator::Jump(header_block));
-
-                for (var, phi_reg, _) in &phis {
+                let mut body_finals: Vec<(AnyReg, Ty, LayoutVerdict)> = Vec::new();
+                for (var, _, _) in &phis {
                     let back_edge_local = self.read_var(var)?;
-                    for instr in &mut self.blocks[header_block].instrs {
-                        if bridges::phi_push(instr, *phi_reg, end_of_body, back_edge_local.reg) {
-                            break;
+                    body_finals.push((
+                        back_edge_local.reg,
+                        back_edge_local.ty.clone(),
+                        back_edge_local.layout,
+                    ));
+                }
+                let mut fork_step_n: Option<BlockId> = None;
+                let mut step_adds: Option<(RegId, RegId)> = None;
+                if let (Some((guard, lim, _)), Some(w), Some((_, step_loc))) =
+                    (&fork, w_reg, step.as_ref().map(|&(g, l)| (g, l)))
+                {
+                    // Card 42b: the forked backedge. step_n is today's
+                    // step, byte-identical; step_w exits at i == lim
+                    // BEFORE the increment — what keeps the increment from
+                    // wrapping into a passing guard at lim == i64::MAX.
+                    let step_n = self.new_block();
+                    let step_w = self.new_block();
+                    let step_w_go = self.new_block();
+                    self.terminate(Terminator::Branch {
+                        cond: Reg::new(w),
+                        true_block: step_w,
+                        false_block: step_n,
+                    });
+                    let i_phi = phis
+                        .iter()
+                        .find(|(v, _, _)| v == guard)
+                        .map(|(_, r, _)| *r)
+                        .expect(
+                            "the guard variable is mutated by the desugar's step — \
+                             it rides the header phis",
+                        );
+                    self.cur_loc = Some(step_loc);
+                    self.current_block = step_n;
+                    let one_n = self.next_reg();
+                    self.emit(bridges::load_int(Reg::new(one_n), 1));
+                    let inc_n = self.next_reg();
+                    self.emit(bridges::add(
+                        Reg::new(inc_n),
+                        Reg::<Int>::new(i_phi),
+                        Reg::<Int>::new(one_n),
+                    ));
+                    self.push_dbg_bind(guard, AnyReg::Int(Reg::new(inc_n)), None);
+                    self.terminate(Terminator::Jump(header_block));
+                    self.current_block = step_w;
+                    let at_reg = self.next_reg();
+                    self.cmp3(
+                        bridges::eq,
+                        at_reg,
+                        Reg::<Int>::new(i_phi),
+                        Reg::<Int>::new(*lim),
+                    );
+                    self.terminate(Terminator::Branch {
+                        cond: Reg::new(at_reg),
+                        true_block: exit_block,
+                        false_block: step_w_go,
+                    });
+                    self.current_block = step_w_go;
+                    let one_w = self.next_reg();
+                    self.emit(bridges::load_int(Reg::new(one_w), 1));
+                    let inc_w = self.next_reg();
+                    self.emit(bridges::add(
+                        Reg::new(inc_w),
+                        Reg::<Int>::new(i_phi),
+                        Reg::<Int>::new(one_w),
+                    ));
+                    self.push_dbg_bind(guard, AnyReg::Int(Reg::new(inc_w)), None);
+                    self.terminate(Terminator::Jump(header_block));
+                    fork_step_n = Some(step_n);
+                    fork_step_w = Some(step_w);
+                    fork_step_w_go = Some(step_w_go);
+                    step_adds = Some((inc_n, inc_w));
+                } else {
+                    self.terminate(Terminator::Jump(header_block));
+                }
+                if let (Some(step_n), Some(step_w_go), Some((inc_n, inc_w))) =
+                    (fork_step_n, fork_step_w_go, step_adds)
+                {
+                    let guard_name = fork.as_ref().map(|(g, _, _)| g.as_str());
+                    for (var, phi_reg, _) in &phis {
+                        let back_edge_local = self.read_var(var)?;
+                        let (val_n, val_w) = if Some(var.as_str()) == guard_name {
+                            (AnyReg::Int(Reg::new(inc_n)), AnyReg::Int(Reg::new(inc_w)))
+                        } else {
+                            (back_edge_local.reg, back_edge_local.reg)
+                        };
+                        for instr in &mut self.blocks[header_block].instrs {
+                            if bridges::phi_push(instr, *phi_reg, step_n, val_n) {
+                                break;
+                            }
+                        }
+                        for instr in &mut self.blocks[header_block].instrs {
+                            if bridges::phi_push(instr, *phi_reg, step_w_go, val_w) {
+                                break;
+                            }
+                        }
+                    }
+                } else {
+                    for (var, phi_reg, _) in &phis {
+                        let back_edge_local = self.read_var(var)?;
+                        for instr in &mut self.blocks[header_block].instrs {
+                            if bridges::phi_push(instr, *phi_reg, end_of_body, back_edge_local.reg)
+                            {
+                                break;
+                            }
                         }
                     }
                 }
@@ -553,6 +827,51 @@ impl<'a> IrLowerer<'a> {
                 }
 
                 self.current_block = exit_block;
+
+                // Card 42b: the fork's exit edges join here — BEFORE any
+                // seal instruction lands in the block, because a phi must
+                // open its block. The normal guard-false edge leaves from
+                // header_n when the fork is live (today: the header); its
+                // value is the header phi (post-increment on that edge —
+                // the ordinary after-loop view). The step_w edge carries
+                // the body's own final values (the same registers the
+                // backedge pushes): the header phi would still hold the
+                // previous iteration's view there, and the guard
+                // variable's pre-step value IS the header phi (the
+                // intercepted step never rebound it). The wrapped fill's
+                // fatal edge contributes its dead pre-entry values — the
+                // callee never returns past the reserve overflow fatal;
+                // the entry only keeps the phi total. The seals below read
+                // the guard through this phi: on the reachable (normal)
+                // edge it holds the same failing value the header phi
+                // held, so Card 29's extent arithmetic is unchanged.
+                if !break_ctx.breaks.is_empty() || fork.is_some() {
+                    let normal_pred = fork_header_n.unwrap_or(header_block);
+                    for (i, (var, phi_reg, pre_layout)) in phis.iter().enumerate() {
+                        let local = self.read_var(var)?;
+                        let repr = repr_of(&local.ty);
+                        let mut args = Vec::with_capacity(3 + break_ctx.breaks.len());
+                        args.push((normal_pred, repr.reg(*phi_reg)));
+                        let mut layout = pre_layout.join(local.layout);
+                        for (brk_block, snap) in &break_ctx.breaks {
+                            args.push((*brk_block, snap[i].reg));
+                            layout = layout.join(snap[i].layout);
+                        }
+                        if let Some(step_w) = fork_step_w {
+                            let (bf_reg, _, bf_layout) = &body_finals[i];
+                            args.push((step_w, *bf_reg));
+                            layout = layout.join(*bf_layout);
+                        }
+                        if let Some(fatal) = fork_fatal {
+                            let (pe_reg, _, pe_layout) = &pre_entries[i];
+                            args.push((fatal, *pe_reg));
+                            layout = layout.join(*pe_layout);
+                        }
+                        let exit_phi = self.next_reg();
+                        self.emit(bridges::phi(repr, exit_phi, args));
+                        self.update_var(var, repr.reg(exit_phi), local.ty.clone(), layout)?;
+                    }
+                }
 
                 // Card 29: the exit seals. For every sealed (loop,
                 // base) claim the loop's final written extent is
@@ -656,23 +975,6 @@ impl<'a> IrLowerer<'a> {
                             bord_reg,
                             Reg::new(ent_reg),
                         ));
-                    }
-                }
-
-                if !break_ctx.breaks.is_empty() {
-                    for (i, (var, phi_reg, pre_layout)) in phis.iter().enumerate() {
-                        let local = self.read_var(var)?;
-                        let repr = repr_of(&local.ty);
-                        let mut args = Vec::with_capacity(1 + break_ctx.breaks.len());
-                        args.push((header_block, repr.reg(*phi_reg)));
-                        let mut layout = pre_layout.join(local.layout);
-                        for (brk_block, snap) in &break_ctx.breaks {
-                            args.push((*brk_block, snap[i].reg));
-                            layout = layout.join(snap[i].layout);
-                        }
-                        let exit_phi = self.next_reg();
-                        self.emit(bridges::phi(repr, exit_phi, args));
-                        self.update_var(var, repr.reg(exit_phi), local.ty.clone(), layout)?;
                     }
                 }
             }
