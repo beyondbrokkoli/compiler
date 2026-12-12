@@ -1,6 +1,7 @@
 use crate::analysis::AnalysisContext;
 use crate::ast::{BinOp, CtorKey, Expr, NodeId, Stmt, UnOp};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use super::core::{
     BOUNDARY_ROOT, BOUNDS_FAIL_THRESHOLD, DECL_PENDING, LayoutVerdict, MOVED_ROOT, NULL_ROOT,
@@ -268,10 +269,40 @@ struct OwnershipState {
     arm_root_exit_frees: Vec<super::facts::ArmFreeEntry>,
 }
 
+// Card 47: a binding's identity — (scope depth, name, generation).
+// The walk's own scope structure already carries all three (the
+// slot's `binding_gen`; the scope index); naming it lets every
+// binding-keyed ledger answer a shadowing decl exactly — a shadow is
+// a DIFFERENT key, never a wholesale replace of the outer binding's
+// facts. The lowerer's archive already keeps this tuple anonymously
+// (`(depth, name, gen)`); this is its named birth (Card 48 widens
+// its use to the plans).
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(crate) struct BindingKey {
+    pub depth: usize,
+    pub name: Arc<str>,
+    pub generation: u64,
+}
+
 struct HoldsState {
     hold_edges: BTreeMap<usize, BTreeSet<usize>>,
     cyclic_stores: BTreeMap<String, (String, usize)>,
-    num_assigns: BTreeMap<String, Vec<NumExpr>>,
+    // Card 47: keyed by BINDING, not by name — the list belongs to
+    // the binding that was live when the assignments executed, so a
+    // shadowing decl cannot replace it (the Card 35 conviction:
+    // `num_assigns` by name let a shadow's shape pass a negative
+    // runtime guard past the nonneg gate).
+    num_assigns: BTreeMap<BindingKey, Vec<NumExpr>>,
+    // Card 47: every While of the guard shape, recorded on the
+    // recorded pass with its LOOP-POINT scope stack. detect_fill_loop
+    // re-runs on the CONVERGED walk from these records — the gates
+    // read the converged per-binding facts (no plan survives a later
+    // refusal — the stale-plan class A.7(2)) while every
+    // scope-dependent resolution (the base sites, the Dense flip, the
+    // visibility filters) reads the recorded stack: the same state
+    // the mid-walk detection used to see, so a base the program later
+    // moves-from or rebinds keeps the plan its loop point earned.
+    fill_loops: Vec<(NodeId, String, Vec<Scope>)>,
     nil_severed: BTreeMap<String, BTreeSet<usize>>,
     moved_severed: BTreeMap<String, BTreeSet<usize>>,
     // The capture sever's own archive (the alm_bridge leak class): the
@@ -636,6 +667,7 @@ pub fn analyze(ctx: &AnalysisContext<'_>, walk_pins: bool, surface: &Surface) ->
             hold_edges: BTreeMap::new(),
             cyclic_stores: BTreeMap::new(),
             num_assigns: BTreeMap::new(),
+            fill_loops: Vec::new(),
             nil_severed: BTreeMap::new(),
             moved_severed: BTreeMap::new(),
             capture_severed: BTreeMap::new(),
@@ -858,6 +890,26 @@ pub fn analyze(ctx: &AnalysisContext<'_>, walk_pins: bool, surface: &Surface) ->
                     "the recorded pass diverged from the fixpoint's converged end state \
                      beyond the chartered pin refinements: {diff}"
                 );
+            }
+            // Card 47: the plan is derived from the CONVERGED walk.
+            // The recorded pass only recorded the candidate loops; the
+            // re-derivation clears the mid-walk state and re-runs the
+            // full gate set on the converged per-binding facts, so no
+            // plan survives a later refusal (the stale-plan class: a
+            // loop whose guard was provably non-negative at its first
+            // visit and not afterwards kept its reserve and its fast
+            // arm).
+            a.layout.reserve_plans.clear();
+            a.layout.name_dense.clear();
+            let fill_loops = std::mem::take(&mut a.holds.fill_loops);
+            for (while_id, guard, loop_scopes) in &fill_loops {
+                let view = scope_view(loop_scopes);
+                let Some(key) = view.get(guard) else {
+                    continue;
+                };
+                if let Some((condition, body)) = find_while(ctx.ast, *while_id) {
+                    a.detect_fill_loop(rec, *while_id, guard, key, loop_scopes, condition, body);
+                }
             }
         }
         if checker_ran {
@@ -1227,6 +1279,103 @@ impl Recorded {
             instances: self.chk.instances,
             diagnostics,
         }
+    }
+}
+
+// Card 47: locate a While by its NodeId — the post-convergence
+// re-derivation re-runs detect_fill_loop on the AST's own
+// condition/body. Function bodies count: a callee's fill loop
+// records at its While arm and must be re-found here.
+fn find_while(stmts: &[Stmt], id: NodeId) -> Option<(&Expr, &[Stmt])> {
+    for s in stmts {
+        match s {
+            Stmt::While {
+                condition, body, ..
+            } => {
+                if s.id() == id {
+                    return Some((condition, body));
+                }
+                if let Some(found) = find_while(body, id) {
+                    return Some(found);
+                }
+            }
+            Stmt::Do { body, .. } => {
+                if let Some(found) = find_while(body, id) {
+                    return Some(found);
+                }
+            }
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                if let Some(found) = find_while(then_body, id).or_else(|| find_while(else_body, id))
+                {
+                    return Some(found);
+                }
+            }
+            Stmt::LocalDecl { exprs, .. } => {
+                for e in exprs {
+                    if let Some(found) = find_while_expr(e, id) {
+                        return Some(found);
+                    }
+                }
+            }
+            Stmt::Assignment { expr, .. } => {
+                if let Some(found) = find_while_expr(expr, id) {
+                    return Some(found);
+                }
+            }
+            Stmt::IndexAssign {
+                obj, key, value, ..
+            } => {
+                for e in [obj, key, value] {
+                    if let Some(found) = find_while_expr(e, id) {
+                        return Some(found);
+                    }
+                }
+            }
+            Stmt::Print { exprs, .. } => {
+                for e in exprs {
+                    if let Some(found) = find_while_expr(e, id) {
+                        return Some(found);
+                    }
+                }
+            }
+            Stmt::Expr { expr, .. } => {
+                if let Some(found) = find_while_expr(expr, id) {
+                    return Some(found);
+                }
+            }
+            Stmt::Return { value, .. } => {
+                if let Some(v) = value
+                    && let Some(found) = find_while_expr(v, id)
+                {
+                    return Some(found);
+                }
+            }
+            Stmt::Break { .. } => {}
+        }
+    }
+    None
+}
+
+fn find_while_expr(expr: &Expr, id: NodeId) -> Option<(&Expr, &[Stmt])> {
+    match expr {
+        Expr::Function { body, .. } => find_while(body, id),
+        Expr::Call { callee, args, .. } => {
+            find_while_expr(callee, id).or_else(|| args.iter().find_map(|a| find_while_expr(a, id)))
+        }
+        Expr::TableCtor { entries, .. } => entries.iter().find_map(|(_, v)| find_while_expr(v, id)),
+        Expr::Index { obj, key, .. } => {
+            find_while_expr(obj, id).or_else(|| find_while_expr(key, id))
+        }
+        Expr::Field { obj, .. } => find_while_expr(obj, id),
+        Expr::BinaryOp { left, right, .. } => {
+            find_while_expr(left, id).or_else(|| find_while_expr(right, id))
+        }
+        Expr::UnaryOp { expr: inner, .. } => find_while_expr(inner, id),
+        _ => None,
     }
 }
 

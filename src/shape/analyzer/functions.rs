@@ -260,9 +260,20 @@ impl Analyzer {
                     cell_ghosts.push((p.clone(), g));
                 }
             }
+            // Card 47: the param binding's key — the fn body's
+            // scope, gen 0 (Binding::new). Re-walks replace it,
+            // exactly as the by-name map did.
+            let depth = an.walk.scopes.len() - 1;
             let scope = an.walk.scopes.last_mut().unwrap();
             for p in params {
-                an.holds.num_assigns.insert(p.clone(), vec![NumExpr::Other]);
+                an.holds.num_assigns.insert(
+                    BindingKey {
+                        depth,
+                        name: p.as_str().into(),
+                        generation: 0,
+                    },
+                    vec![NumExpr::Other],
+                );
                 if let Some((_, g)) = cell_ghosts.iter().find(|(n, _)| n == p) {
                     let g = *g;
                     scope.insert(

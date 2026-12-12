@@ -5,28 +5,51 @@ use crate::shape::facts::NilKey;
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum NumExpr {
     Lit(i64),
-    Var(String),
+    // Card 47: a variable reference names the BINDING it resolved to
+    // at the reference — resolved through the scope stack when the
+    // shape was recorded — so a shadow can never speak for the
+    // binding it displaced.
+    Var(BindingKey),
     Add(Box<NumExpr>, Box<NumExpr>),
     Mul(Box<NumExpr>, Box<NumExpr>),
     Other,
 }
 
-pub(super) fn num_of(expr: &Expr) -> NumExpr {
+// Card 47: the numeric shape of an expr with its variable references
+// keyed through the live scopes. A name no scope resolves is Other
+// (the keyed reader fails it exactly where the by-name reader's
+// missing entry failed it).
+pub(super) fn num_of_keyed(expr: &Expr, scopes: &[Scope]) -> NumExpr {
+    let key_of = |name: &str| -> Option<BindingKey> {
+        scopes.iter().enumerate().rev().find_map(|(depth, s)| {
+            s.get(name).map(|b| BindingKey {
+                depth,
+                name: name.into(),
+                generation: b.binding_gen,
+            })
+        })
+    };
     match expr {
         Expr::Integer { value: v, .. } => NumExpr::Lit(*v),
-        Expr::Identifier { name: n, .. } => NumExpr::Var(n.clone()),
+        Expr::Identifier { name: n, .. } => key_of(n).map_or(NumExpr::Other, NumExpr::Var),
         Expr::BinaryOp {
             op: BinOp::Add,
             left,
             right,
             ..
-        } => NumExpr::Add(Box::new(num_of(left)), Box::new(num_of(right))),
+        } => NumExpr::Add(
+            Box::new(num_of_keyed(left, scopes)),
+            Box::new(num_of_keyed(right, scopes)),
+        ),
         Expr::BinaryOp {
             op: BinOp::Mul,
             left,
             right,
             ..
-        } => NumExpr::Mul(Box::new(num_of(left)), Box::new(num_of(right))),
+        } => NumExpr::Mul(
+            Box::new(num_of_keyed(left, scopes)),
+            Box::new(num_of_keyed(right, scopes)),
+        ),
         Expr::BinaryOp { .. }
         | Expr::UnaryOp { .. }
         | Expr::Float { .. }
@@ -46,15 +69,15 @@ pub(super) fn num_of(expr: &Expr) -> NumExpr {
 }
 
 pub(super) fn provably_nonneg(
-    num_assigns: &BTreeMap<String, Vec<NumExpr>>,
+    num_assigns: &BTreeMap<BindingKey, Vec<NumExpr>>,
     expr: &NumExpr,
-    self_name: &str,
-    path: &mut BTreeSet<String>,
+    self_key: &BindingKey,
+    path: &mut BTreeSet<BindingKey>,
 ) -> bool {
     match expr {
         NumExpr::Lit(v) => *v >= 0,
         NumExpr::Var(n) => {
-            if n == self_name {
+            if n == self_key {
                 true
             } else if path.contains(n) {
                 false
@@ -71,37 +94,97 @@ pub(super) fn provably_nonneg(
             }
         }
         NumExpr::Add(a, b) | NumExpr::Mul(a, b) => {
-            provably_nonneg(num_assigns, a, self_name, path)
-                && provably_nonneg(num_assigns, b, self_name, path)
+            provably_nonneg(num_assigns, a, self_key, path)
+                && provably_nonneg(num_assigns, b, self_key, path)
         }
         NumExpr::Other => false,
     }
 }
 
 pub(super) fn guard_provably_nonneg_expr(
-    num_assigns: &BTreeMap<String, Vec<NumExpr>>,
+    num_assigns: &BTreeMap<BindingKey, Vec<NumExpr>>,
     expr: &Expr,
+    view: &BTreeMap<String, BindingKey>,
 ) -> bool {
     let mut path = BTreeSet::new();
-    provably_nonneg(num_assigns, &num_of(expr), "", &mut path)
+    let self_key = BindingKey {
+        depth: usize::MAX,
+        name: "\0guard-self".into(),
+        generation: u64::MAX,
+    };
+    provably_nonneg(num_assigns, &num_of_view(expr, view), &self_key, &mut path)
+}
+
+// Card 47: the binding each visible name resolved to at this point —
+// the scope view. The innermost scope wins; the reverse walk makes
+// the first hit innermost.
+pub(super) fn scope_view(scopes: &[Scope]) -> BTreeMap<String, BindingKey> {
+    let mut view = BTreeMap::new();
+    for (depth, scope) in scopes.iter().enumerate().rev() {
+        for (name, bind) in scope {
+            view.entry(name.clone()).or_insert_with(|| BindingKey {
+                depth,
+                name: name.as_str().into(),
+                generation: bind.binding_gen,
+            });
+        }
+    }
+    view
+}
+
+// Card 47: the numeric shape of a raw expr with its variable
+// references keyed through a pre-built scope view (the loop-point
+// binding each visible name resolved to). A name the view does not
+// hold is Other.
+pub(super) fn num_of_view(expr: &Expr, view: &BTreeMap<String, BindingKey>) -> NumExpr {
+    match expr {
+        Expr::Integer { value: v, .. } => NumExpr::Lit(*v),
+        Expr::Identifier { name: n, .. } => view
+            .get(n)
+            .map_or(NumExpr::Other, |k| NumExpr::Var(k.clone())),
+        Expr::BinaryOp {
+            op: BinOp::Add,
+            left,
+            right,
+            ..
+        } => NumExpr::Add(
+            Box::new(num_of_view(left, view)),
+            Box::new(num_of_view(right, view)),
+        ),
+        Expr::BinaryOp {
+            op: BinOp::Mul,
+            left,
+            right,
+            ..
+        } => NumExpr::Mul(
+            Box::new(num_of_view(left, view)),
+            Box::new(num_of_view(right, view)),
+        ),
+        _ => NumExpr::Other,
+    }
 }
 
 pub(super) fn guard_provably_nonneg(
-    num_assigns: &BTreeMap<String, Vec<NumExpr>>,
-    guard: &str,
+    num_assigns: &BTreeMap<BindingKey, Vec<NumExpr>>,
+    key: &BindingKey,
 ) -> bool {
-    num_assigns.get(guard).is_some_and(|shapes| {
+    num_assigns.get(key).is_some_and(|shapes| {
         let mut path = BTreeSet::new();
         shapes
             .iter()
-            .all(|sh| provably_nonneg(num_assigns, sh, guard, &mut path))
+            .all(|sh| provably_nonneg(num_assigns, sh, key, &mut path))
     })
 }
 
+// Card 47: the ascent form-check stays name-shaped (an assignment to
+// the guard's NAME anywhere in the body must be the canonical
+// increment); the right operand's nonneg proof resolves its variable
+// references through the loop-point scope view.
 pub(super) fn guard_only_ascends(
-    num_assigns: &BTreeMap<String, Vec<NumExpr>>,
+    num_assigns: &BTreeMap<BindingKey, Vec<NumExpr>>,
     stmts: &[Stmt],
     guard: &str,
+    view: &BTreeMap<String, BindingKey>,
 ) -> bool {
     for s in stmts {
         match s {
@@ -118,12 +201,12 @@ pub(super) fn guard_only_ascends(
                 if !matches!(left.as_ref(), Expr::Identifier { name: n, .. } if n == guard) {
                     return false;
                 }
-                if !guard_provably_nonneg_expr(num_assigns, right) {
+                if !guard_provably_nonneg_expr(num_assigns, right, view) {
                     return false;
                 }
             }
             Stmt::While { body, .. } | Stmt::Do { body, .. } => {
-                if !guard_only_ascends(num_assigns, body, guard) {
+                if !guard_only_ascends(num_assigns, body, guard, view) {
                     return false;
                 }
             }
@@ -131,8 +214,8 @@ pub(super) fn guard_only_ascends(
                 then_body,
                 else_body,
                 ..
-            } if !guard_only_ascends(num_assigns, then_body, guard)
-                || !guard_only_ascends(num_assigns, else_body, guard) =>
+            } if !guard_only_ascends(num_assigns, then_body, guard, view)
+                || !guard_only_ascends(num_assigns, else_body, guard, view) =>
             {
                 return false;
             }
@@ -1421,24 +1504,39 @@ impl Analyzer {
         Ok(())
     }
 
+    // Card 47: called ONLY from the post-convergence re-derivation —
+    // the recorded pass records the candidate loops
+    // (`holds.fill_loops`) and this re-runs the full gate set on the
+    // CONVERGED per-binding facts, so a plan exists only if the gates
+    // hold at the end of the walk (no plan survives a later refusal).
+    // `guard_key`/`loop_scopes` are the loop-point resolution
+    // recorded at the While arm: the binding the guard named, and
+    // the scope stack the loop was walked against.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn detect_fill_loop(
         &mut self,
         rec: Gate,
         while_stmt: NodeId,
         guard: &str,
-        bound: &Expr,
+        guard_key: &BindingKey,
+        loop_scopes: &[Scope],
+        condition: &Expr,
         body: &[Stmt],
     ) {
+        let view = scope_view(loop_scopes);
+        let Some((_, bound)) = extract_guard(condition) else {
+            return;
+        };
         if has_early_exit(body) {
             return;
         }
         if body_has_call(body) {
             return;
         }
-        if !guard_provably_nonneg(&self.holds.num_assigns, guard) {
+        if !guard_provably_nonneg(&self.holds.num_assigns, guard_key) {
             return;
         }
-        if !guard_only_ascends(&self.holds.num_assigns, body, guard) {
+        if !guard_only_ascends(&self.holds.num_assigns, body, guard, &view) {
             return;
         }
 
@@ -1515,16 +1613,18 @@ impl Analyzer {
         }
         let dense_bases: Vec<String> = fills.iter().chain(nested_fills.iter()).cloned().collect();
 
-        let depth = self.walk.scopes.len();
+        // Card 47: the resolution reads the RECORDED loop-point
+        // scopes, not the walk's end state — a base the program later
+        // moves-from (or rebinds) still holds its sites at the loop,
+        // and the plan's reserve fires before any of that.
+        let depth = loop_scopes.len();
         // Card 45: the plan speaks each base's real allocation sites —
         // the same resolution the Dense flip reads, carried beside the
         // name so every table-subject ledger downstream (the claims,
         // the proofs, the sole-writer count) can key by site.
         let mut base_sites: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
         for table_name in dense_bases {
-            let site_ids: BTreeSet<usize> = self
-                .walk
-                .scopes
+            let site_ids: BTreeSet<usize> = loop_scopes
                 .iter()
                 .rev()
                 .filter_map(|s| s.get(&table_name))
@@ -1561,8 +1661,8 @@ impl Analyzer {
             base_sites.insert(table_name, real);
         }
 
-        let depth = self.walk.scopes.len();
-        let visible = |name: &str| self.walk.scopes.iter().any(|s| s.contains_key(name));
+        let depth = loop_scopes.len();
+        let visible = |name: &str| loop_scopes.iter().any(|s| s.contains_key(name));
         let dense_here = |name: &str| {
             self.layout
                 .name_dense
@@ -1571,8 +1671,7 @@ impl Analyzer {
                 .unwrap_or(false)
         };
         let tbl_of_tbl = |name: &str| {
-            self.walk
-                .scopes
+            loop_scopes
                 .iter()
                 .rev()
                 .find_map(|s| s.get(name))
@@ -1583,8 +1682,7 @@ impl Analyzer {
         // Card 44: the nested route answers to the same law — a param
         // base never enters the plan through it either.
         let has_real_site = |name: &str| {
-            self.walk
-                .scopes
+            loop_scopes
                 .iter()
                 .rev()
                 .filter_map(|s| s.get(name))

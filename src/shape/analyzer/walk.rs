@@ -327,9 +327,25 @@ impl Analyzer {
                 }
 
                 for (name, expr) in names.iter().zip(exprs.iter()) {
-                    self.holds
-                        .num_assigns
-                        .insert(name.clone(), vec![num_of(expr)]);
+                    // Card 47: the list belongs to the NEW binding's
+                    // key — a shadow inserts beside its displaced
+                    // name's facts, it never replaces them.
+                    let depth = self.walk.scopes.len() - 1;
+                    let generation = self
+                        .walk
+                        .scopes
+                        .last()
+                        .and_then(|s| s.get(name))
+                        .map(|b| b.binding_gen)
+                        .unwrap_or(0);
+                    self.holds.num_assigns.insert(
+                        BindingKey {
+                            depth,
+                            name: name.as_str().into(),
+                            generation,
+                        },
+                        vec![num_of_keyed(expr, &self.walk.scopes)],
+                    );
                 }
 
                 let depth = self.walk.scopes.len() - 1;
@@ -370,8 +386,29 @@ impl Analyzer {
             }
 
             Stmt::Assignment { name, expr, .. } => {
-                let entry = self.holds.num_assigns.entry(name.clone()).or_default();
-                let shape = num_of(expr);
+                // Card 47: the shape lands on the LIVE binding's key —
+                // the innermost scope that holds the name.
+                let depth_gen = self
+                    .walk
+                    .scopes
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find_map(|(depth, s)| s.get(name).map(|b| (depth, b.binding_gen)));
+                let key = depth_gen.map_or(
+                    BindingKey {
+                        depth: usize::MAX,
+                        name: name.as_str().into(),
+                        generation: u64::MAX,
+                    },
+                    |(depth, generation)| BindingKey {
+                        depth,
+                        name: name.as_str().into(),
+                        generation,
+                    },
+                );
+                let entry = self.holds.num_assigns.entry(key).or_default();
+                let shape = num_of_keyed(expr, &self.walk.scopes);
                 if !entry.contains(&shape) {
                     entry.push(shape);
                 }
@@ -973,9 +1010,18 @@ impl Analyzer {
                 self.check_uses(rec, condition)?;
 
                 if rec.on()
-                    && let Some((guard, bound)) = extract_guard(condition)
+                    && let Some((guard, _)) = extract_guard(condition)
                 {
-                    self.detect_fill_loop(rec, stmt.id(), guard, bound, body);
+                    // Card 47: the recorded pass RECORDS the candidate
+                    // loop with its loop-point scope stack; the plan is
+                    // derived once, after the walk converges (the
+                    // re-derivation at the analyzer's recorded-pass
+                    // tail), from the converged per-binding facts.
+                    self.holds.fill_loops.push((
+                        stmt.id(),
+                        guard.to_string(),
+                        self.walk.scopes.clone(),
+                    ));
                 }
 
                 let entry = self.walk.scopes.clone();
@@ -1236,7 +1282,16 @@ impl Analyzer {
                     .iter()
                     .any(|s| s.contains_key(name));
                 if !survived {
-                    self.holds.num_assigns.remove(name);
+                    // Card 47: num_assigns keeps the dead binding's
+                    // list — the map is keyed by BINDING, so a dead
+                    // key can only ever be reached through a recorded
+                    // reference to that very binding (the re-derivation's
+                    // guard keys and Var shapes), never through a new
+                    // same-named one. The by-name cleanup this replaces
+                    // deleted exactly the loop-point facts the
+                    // converged re-derivation reads (a guard bound in a
+                    // closing scope — the for-desugar's Do, a body-local
+                    // copy — lost its list before the re-run).
                     self.holds.nil_severed.remove(name);
                     self.holds.moved_severed.remove(name);
                 }
