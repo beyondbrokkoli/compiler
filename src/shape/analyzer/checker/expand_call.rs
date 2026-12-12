@@ -1,3 +1,4 @@
+use super::super::BindingKey;
 use super::super::constraints::UnknownStore;
 use super::type_helpers::{body_has_valued_return, type_name};
 use super::{Checker, ReturnCtx};
@@ -132,9 +133,20 @@ impl Checker {
             .push(if call_through { Some(env_face) } else { None });
         self.env_overrides.push(BTreeMap::new());
         self.begin_scope();
+        // Card 47 keyed the walk's param bindings: the fn body's
+        // scope, gen 0. The expansion's param declarations stamp the
+        // same key, so a later same-scope shadow inside this body
+        // archives the param under it (the displacement the capture
+        // stamps read).
+        let param_depth = self.ctx.fn_body_depths.get(&fn_ptr).copied().unwrap_or(0);
         for (p, aty) in def.params.iter().zip(arg_tys) {
             let pty = lat.fresh();
-            self.declare_var(lat, p.clone(), pty.clone())?;
+            let key = BindingKey {
+                depth: param_depth,
+                name: p.as_str().into(),
+                generation: 0,
+            };
+            self.declare_var(lat, p.clone(), pty.clone(), Some(key))?;
             lat.unify(&pty, &aty)?;
         }
         if !call_through && let Some(depths) = self.ctx.fn_capture_depths.get(&fn_ptr).cloned() {
@@ -164,6 +176,25 @@ impl Checker {
                 let frame = self.frames.last_mut().expect(
                     "begin_scope just pushed the expansion's frame — \
                      the capture declaration cannot outlive it",
+                );
+                // Card 59: the capture's entry carries its recorded
+                // key, so a later shadow inside this body archives it
+                // under the binding the walk pinned — not under the
+                // shadow's.
+                let capture_gen = self
+                    .ctx
+                    .fn_capture_gens
+                    .get(&fn_ptr)
+                    .and_then(|m| m.get(n))
+                    .copied()
+                    .unwrap_or(0);
+                frame.keys.insert(
+                    n.clone(),
+                    BindingKey {
+                        depth: d,
+                        name: n.as_str().into(),
+                        generation: capture_gen,
+                    },
                 );
                 frame.types.insert(n.clone(), ty);
                 frame.captures.insert(n.clone());

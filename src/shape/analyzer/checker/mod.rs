@@ -53,6 +53,12 @@ enum ReturnCtx {
 
 struct Frame {
     types: BTreeMap<String, Ty>,
+    // Card 59: the binding each entry denotes — the walk's recorded
+    // key, stamped at every installation (decls, expansion params,
+    // capture inserts). A same-scope shadow replaces the entry and
+    // the type with it; the key is what tells the capture stamps that
+    // the binding they pinned is no longer the one this frame holds.
+    keys: BTreeMap<String, BindingKey>,
     fns: BTreeMap<String, Option<NodeId>>,
     born: BTreeSet<String>,
     captures: BTreeSet<String>,
@@ -128,6 +134,11 @@ pub(super) struct CheckCtx {
     pub fn_captures: BTreeMap<NodeId, BTreeSet<String>>,
     pub fn_capture_depths: BTreeMap<NodeId, BTreeMap<String, usize>>,
     pub fn_capture_gens: BTreeMap<NodeId, BTreeMap<String, u64>>,
+    // Card 59: each fn body scope's walk depth — the param
+    // bindings' key depth (Card 47: the body scope, gen 0). The
+    // expansion's param declarations stamp it so a shadow's
+    // displacement archives the param under its recorded key.
+    pub fn_body_depths: BTreeMap<NodeId, usize>,
 }
 
 pub(super) struct CheckFacts {
@@ -207,6 +218,22 @@ pub(super) struct Checker {
     // recursive check_block faces resolve nested statements too).
     binds: BTreeMap<String, BindingKey>,
     refs: BTreeMap<NodeId, BindingKey>,
+    // Card 59: the walk's accumulated (decl/assign stmt id, name) →
+    // key records, merged per statement — every resolution the walk
+    // ever recorded, so an EXPANSION's re-check of an earlier
+    // statement's body (whose per-statement view is not current)
+    // still reads the recorded key of the decl it re-checks. The
+    // per-statement `binds` above stays the mint_caps view.
+    bind_keys_all: BTreeMap<(NodeId, String), BindingKey>,
+    // Card 59: the type a binding had when a same-scope shadow
+    // displaced it, keyed by the displaced binding's recorded key.
+    // The capture stamps answer from here when the live scope's
+    // name entry denotes a different binding than the walk pinned —
+    // the shadow between an enclosing closure's creation and its
+    // call that hijacked the nested view (Card 11's residual). An
+    // entry is written only by a displacement, so an empty archive
+    // is today's resolution exactly.
+    displaced: BTreeMap<BindingKey, Ty>,
     index_base: i64,
     instances: BTreeMap<InstanceId, InstanceInfo>,
     instance_next: u32,

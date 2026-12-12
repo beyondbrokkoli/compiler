@@ -1,3 +1,4 @@
+use super::super::BindingKey;
 use super::super::constraints::UnknownStore;
 use super::Checker;
 use super::type_helpers::type_name;
@@ -49,12 +50,31 @@ impl Checker {
         }
         let caps = self.ctx.fn_captures.get(&ptr).cloned().unwrap_or_default();
         let depths = self.ctx.fn_capture_depths.get(&ptr).cloned();
+        let gens = self.ctx.fn_capture_gens.get(&ptr).cloned();
         let mut face: BTreeMap<String, Ty> = BTreeMap::new();
         let mut face_err: Option<Diagnostic> = None;
         for cap in &caps {
-            let resolved = match depths.as_ref().and_then(|m| m.get(cap)) {
-                Some(&d) => self.var_type_at_depth(lat, cap, d),
-                None => self.var_type(lat, cap),
+            // Card 59: the displacement archive answers for the
+            // recorded binding before the live stack — a shadow
+            // between an enclosing closure's creation and its call
+            // displaced the pinned entry inside an expansion (the
+            // nested view's hijack). No displacement: today's
+            // resolution, unchanged.
+            let archived = depths.as_ref().and_then(|m| m.get(cap)).and_then(|&d| {
+                let g = gens.as_ref().and_then(|m| m.get(cap)).copied().unwrap_or(0);
+                let key = BindingKey {
+                    depth: d,
+                    name: cap.as_str().into(),
+                    generation: g,
+                };
+                self.displaced.get(&key).map(|ty| (ty.clone(), d))
+            });
+            let resolved = match archived {
+                Some((ty, _)) => Ok(ty),
+                None => match depths.as_ref().and_then(|m| m.get(cap)) {
+                    Some(&d) => self.var_type_at_depth(lat, cap, d),
+                    None => self.var_type(lat, cap),
+                },
             };
             match resolved {
                 Ok(ty) => {

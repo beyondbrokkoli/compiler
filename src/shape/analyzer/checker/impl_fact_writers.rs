@@ -82,13 +82,20 @@ impl Checker {
     // subtree, so the recursive check_block faces resolve nested
     // statements from the same maps. The walk of the statement
     // completes before its check, so the records are whole.
+    // Card 59: the (stmt id, name)-keyed records are ALSO merged
+    // into a persistent map — keys are unique per decl/assign, so
+    // an expansion's re-check of an earlier statement's body still
+    // reads the recorded key of the decl it re-checks (the
+    // displacement archive's authority).
     pub(crate) fn set_stmt_keys(
         &mut self,
         binds: BTreeMap<String, BindingKey>,
         refs: BTreeMap<NodeId, BindingKey>,
+        all_keys: BTreeMap<(NodeId, String), BindingKey>,
     ) {
         self.binds = binds;
         self.refs = refs;
+        self.bind_keys_all = all_keys;
     }
 
     pub(super) fn track_mint_binding(&mut self, name: &str, expr: &Expr) {

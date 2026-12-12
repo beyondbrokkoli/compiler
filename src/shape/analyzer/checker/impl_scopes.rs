@@ -1,5 +1,7 @@
+use super::super::BindingKey;
 use super::super::constraints::UnknownStore;
 use super::{Checker, Frame, WalkSnap, omni};
+use crate::ast::NodeId;
 use crate::diag::Diagnostic;
 use crate::shape::ty::Ty;
 use crate::shape::{BOUNDARY_ROOT, MOVED_ROOT, is_ghost, is_root, join_ty};
@@ -9,6 +11,7 @@ impl Checker {
     pub(super) fn begin_scope(&mut self) {
         self.frames.push(Frame {
             types: BTreeMap::new(),
+            keys: BTreeMap::new(),
             fns: BTreeMap::new(),
             born: BTreeSet::new(),
             captures: BTreeSet::new(),
@@ -53,6 +56,7 @@ impl Checker {
         lat: &UnknownStore,
         name: String,
         ty: Ty,
+        key: Option<BindingKey>,
     ) -> Result<(), Diagnostic> {
         if let Some(frame) = self.frames.last_mut() {
             // Lua law: a same-scope redeclaration shadows — the new
@@ -62,7 +66,29 @@ impl Checker {
             // and the walk plans the displaced binding's release
             // (rebind_death), so the shadow can neither hijack an
             // existing closure's capture nor leak its row.
+            //
+            // Card 59, the residual face: "existing closure" is not
+            // the only consumer. A closure created LATER — inside an
+            // expansion of this body, where the capture stamp
+            // resolves through the live stack — must still answer
+            // for the binding the walk pinned, not for the shadow.
+            // The displacement therefore archives the victim's type
+            // under its recorded key, and the capture stamps read
+            // the archive first. An unrecorded victim (no key stamp
+            // — the desync the corpus must never show) archives
+            // nothing: today's resolution, unchanged.
+            // first-write-wins: a re-checked expansion displaces
+            // the same binding again with the same type.
+            if let Some(victim) = frame.keys.get(&name).cloned()
+                && key.is_some()
+                && let Some(victim_ty) = frame.types.get(&name)
+            {
+                self.displaced.entry(victim).or_insert(victim_ty.clone());
+            }
             frame.captures.remove(&name);
+            if let Some(key) = key {
+                frame.keys.insert(name.clone(), key);
+            }
             frame.types.insert(name, ty);
             return Ok(());
         }
@@ -73,6 +99,14 @@ impl Checker {
             self.top.insert(name, ty);
         }
         Ok(())
+    }
+
+    // Card 59: the walk's recorded key for this very decl/assign —
+    // the resolution authority for the frame's key stamps and the
+    // displacement archive. Unrecorded shapes (the desync the
+    // corpus must never show) install no stamp: today's behavior.
+    pub(super) fn recorded_key(&self, stmt: NodeId, name: &str) -> Option<BindingKey> {
+        self.bind_keys_all.get(&(stmt, name.to_string())).cloned()
     }
 
     pub(super) fn active_env(&self) -> Option<&BTreeMap<String, Ty>> {

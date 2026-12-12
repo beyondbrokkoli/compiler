@@ -35,7 +35,8 @@ impl Checker {
                     self.declare_fn_binding(name, None);
                 }
                 for (name, ty) in names.iter().zip(expr_types) {
-                    self.declare_var(lat, name.clone(), ty)?;
+                    let key = self.recorded_key(stmt.id(), name);
+                    self.declare_var(lat, name.clone(), ty, key)?;
                 }
                 for (name, expr) in names.iter().zip(exprs.iter()) {
                     self.track_mint_binding(name, expr);
@@ -52,7 +53,8 @@ impl Checker {
                         _ => unreachable!("fresh mints an Unknown node"),
                     };
                     self.bare_sites.insert((stmt.id(), inst, name.clone()), id);
-                    self.declare_var(lat, name.clone(), Ty::Unknown(id))?;
+                    let key = self.recorded_key(stmt.id(), name);
+                    self.declare_var(lat, name.clone(), Ty::Unknown(id), key)?;
                 }
             }
             Stmt::Assignment { name, expr, .. } => {

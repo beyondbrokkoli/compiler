@@ -1,3 +1,4 @@
+use super::super::BindingKey;
 use super::super::constraints::UnknownStore;
 use super::type_helpers::type_name;
 use super::{CheckCtx, CheckFacts, Checker, ReturnCtx, WalkSnap, WalkState, omni, snap_of};
@@ -56,6 +57,8 @@ impl Checker {
             mint_caps: BTreeMap::new(),
             binds: BTreeMap::new(),
             refs: BTreeMap::new(),
+            bind_keys_all: BTreeMap::new(),
+            displaced: BTreeMap::new(),
             index_base,
             instance_next: 0,
             instances: BTreeMap::from([(
@@ -253,6 +256,15 @@ impl Checker {
         // upvalue's binding. Without this, the call-time expansion
         // re-derives the capture through the scope stack and a
         // Lua-legal same-scope shadow hijacks the view.
+        //
+        // Card 59: when the stamp itself runs inside an EXPANSION,
+        // the live stack's timeline has already crossed shadows the
+        // walk's pinning never saw — the depth-indexed lookup lands
+        // on a frame entry a same-scope shadow displaced after the
+        // enclosing closure's creation but before its call (the
+        // nested view's hijack). The displacement archive answers
+        // for the recorded binding first; with no displacement the
+        // live resolution is the creation-time value, unchanged.
         let caps = self
             .ctx
             .fn_captures
@@ -266,9 +278,25 @@ impl Checker {
                 .get(&expr.id())
                 .cloned()
                 .unwrap_or_default();
+            let gens = self
+                .ctx
+                .fn_capture_gens
+                .get(&expr.id())
+                .cloned()
+                .unwrap_or_default();
             let mut tys = BTreeMap::new();
             for cap in &caps {
                 let d = depths.get(cap).copied().unwrap_or(0);
+                let g = gens.get(cap).copied().unwrap_or(0);
+                let key = BindingKey {
+                    depth: d,
+                    name: cap.as_str().into(),
+                    generation: g,
+                };
+                if let Some(ty) = self.displaced.get(&key) {
+                    tys.insert(cap.clone(), lat.resolve(ty));
+                    continue;
+                }
                 if let Ok(ty) = self.var_type_at_depth(lat, cap, d) {
                     tys.insert(cap.clone(), lat.resolve(&ty));
                 }

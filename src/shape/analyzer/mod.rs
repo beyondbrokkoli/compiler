@@ -868,6 +868,7 @@ pub fn analyze(ctx: &AnalysisContext<'_>, walk_pins: bool, surface: &Surface) ->
         fn_captures: a.fn_captures.clone(),
         fn_capture_depths: a.fn_capture_depths.clone(),
         fn_capture_gens: a.fn_capture_gens.clone(),
+        fn_body_depths: a.fn_body_depths.clone(),
     });
     let mut checker_ran = elems_diags.is_empty() && !dynamic_refused;
     let mut last_post: Option<Vec<Scope>> = None;
@@ -909,7 +910,13 @@ pub fn analyze(ctx: &AnalysisContext<'_>, walk_pins: bool, surface: &Surface) ->
             // faces resolve nested statements from the same maps.
             let stmt_binds = a.holds.stmt_binds.clone();
             let stmt_refs = a.holds.stmt_refs.clone();
-            chk.set_stmt_keys(stmt_binds, stmt_refs);
+            // Card 59: the accumulated (stmt id, name) records ride
+            // along — bind_keys is never cleared, so this is the
+            // whole recorded resolution history to date, and an
+            // expansion re-checking an earlier statement's body
+            // reads its decls' keys from it.
+            let all_keys = a.holds.bind_keys.clone();
+            chk.set_stmt_keys(stmt_binds, stmt_refs, all_keys);
             if checker_ran && let Err(msg) = chk.check_stmt(&mut a.lattice.unknowns, stmt) {
                 a.ledger
                     .diagnostics
