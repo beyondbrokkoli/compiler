@@ -1516,6 +1516,11 @@ impl Analyzer {
         let dense_bases: Vec<String> = fills.iter().chain(nested_fills.iter()).cloned().collect();
 
         let depth = self.walk.scopes.len();
+        // Card 45: the plan speaks each base's real allocation sites —
+        // the same resolution the Dense flip reads, carried beside the
+        // name so every table-subject ledger downstream (the claims,
+        // the proofs, the sole-writer count) can key by site.
+        let mut base_sites: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
         for table_name in dense_bases {
             let site_ids: BTreeSet<usize> = self
                 .walk
@@ -1536,19 +1541,24 @@ impl Analyzer {
             // the bridge's removed-arm count as its input. Verifier:
             // an ffi.new mint resolves a real site — measured, the
             // FFI fill family keeps its lane with no exemption.)
-            if !site_ids.iter().any(|s| !is_root(s) && !is_ghost(s)) {
+            let real: BTreeSet<usize> = site_ids
+                .iter()
+                .copied()
+                .filter(|s| !is_root(s) && !is_ghost(s))
+                .collect();
+            if real.is_empty() {
                 continue;
             }
-            for &site in &site_ids {
-                if !is_root(&site)
-                    && !is_ghost(&site)
-                    && self.layout.verdicts[site] == LayoutVerdict::Growing
-                {
+            for &site in &real {
+                if self.layout.verdicts[site] == LayoutVerdict::Growing {
                     self.layout.verdicts[site] = LayoutVerdict::Dense;
                 }
             }
 
-            self.layout.name_dense.insert((table_name, depth), true);
+            self.layout
+                .name_dense
+                .insert((table_name.clone(), depth), true);
+            base_sites.insert(table_name, real);
         }
 
         let depth = self.walk.scopes.len();
@@ -1581,15 +1591,18 @@ impl Analyzer {
                 .flat_map(|b| b.shape.aliases.iter().copied())
                 .any(|s| !is_root(&s) && !is_ghost(&s))
         };
-        let pre_header: Vec<String> = fills
+        let pre_header: Vec<PlanBase> = fills
             .iter()
             .filter(|n| visible(n) && dense_here(n))
-            .cloned()
+            .map(|n| PlanBase {
+                name: n.clone(),
+                sites: base_sites.get(n).cloned().unwrap_or_default(),
+            })
             .collect();
         let mut nested: Vec<String> = pre_header
             .iter()
-            .filter(|n| tbl_of_tbl(n))
-            .cloned()
+            .filter(|pb| tbl_of_tbl(&pb.name))
+            .map(|pb| pb.name.clone())
             .collect();
         nested.extend(
             nested_fills

@@ -25,6 +25,10 @@ struct LaneFrame {
     cond_base: u32,
     step: Option<i64>,
     step_broken: bool,
+    // Card 45: the plan bases' real allocation sites — the claims'
+    // subject identity (the sole-writer count and the row-store face
+    // read the table through these, never through the name alone).
+    base_sites: BTreeMap<String, BTreeSet<usize>>,
 }
 
 impl LaneFrame {
@@ -62,10 +66,24 @@ struct EntryConst {
     epoch: u64,
 }
 
+// Card 45: the binding's table identity rides beside the constant.
+// `sites` names the allocation sites the binding's current value was
+// born at — Some only where the scan can name them (a table or
+// ffi.new initializer, a copy of such a binding); a plain assignment
+// or any other initializer unresolves. None means "this name may
+// hold a table the scan cannot name": its stores key the write
+// ledgers by NAME (the whole by-name radius this card replaces for
+// resolvable bases), never silently to a site.
+#[derive(Clone, Default)]
+struct BindFact {
+    entry: Option<EntryConst>,
+    sites: Option<BTreeSet<usize>>,
+}
+
 #[derive(Clone)]
 struct ConstEnv {
-    bindings: BTreeMap<String, Option<EntryConst>>,
-    shadows: Vec<BTreeMap<String, Option<Option<EntryConst>>>>,
+    bindings: BTreeMap<String, BindFact>,
+    shadows: Vec<BTreeMap<String, Option<BindFact>>>,
     // The scan's literal-decl clock: `fresh_epoch` increments it and
     // the minted epoch names the decl's scan position relative to the
     // enclosing loops' start ticks (the sink's loop_starts).
@@ -82,7 +100,11 @@ impl ConstEnv {
     }
 
     fn get(&self, name: &str) -> Option<EntryConst> {
-        self.bindings.get(name).copied().flatten()
+        self.bindings.get(name).and_then(|f| f.entry)
+    }
+
+    fn sites(&self, name: &str) -> Option<BTreeSet<usize>> {
+        self.bindings.get(name).and_then(|f| f.sites.clone())
     }
 
     // A literal decl mints a fresh epoch. Plain assignments never do —
@@ -96,17 +118,27 @@ impl ConstEnv {
         }
     }
 
-    fn declare(&mut self, name: &str, init: Option<EntryConst>) {
-        let prev = self.bindings.get(name).copied();
+    fn declare(&mut self, name: &str, init: Option<EntryConst>, sites: Option<BTreeSet<usize>>) {
+        let prev = self.bindings.get(name).cloned();
         self.shadows
             .last_mut()
             .expect("the root block never closes")
             .insert(name.to_string(), prev);
-        self.bindings.insert(name.to_string(), init);
+        self.bindings
+            .insert(name.to_string(), BindFact { entry: init, sites });
     }
 
-    fn assign(&mut self, name: &str) {
-        self.bindings.insert(name.to_string(), None);
+    fn assign(&mut self, name: &str, sites: Option<BTreeSet<usize>>) {
+        self.bindings
+            .insert(name.to_string(), BindFact { entry: None, sites });
+    }
+
+    // The if-merge's site half: the entry verdict stands (the values
+    // agreed), only the site identity is decided here.
+    fn set_sites(&mut self, name: &str, sites: Option<BTreeSet<usize>>) {
+        if let Some(f) = self.bindings.get_mut(name) {
+            f.sites = sites;
+        }
     }
 
     fn enter_block(&mut self) {
@@ -130,19 +162,40 @@ impl ConstEnv {
     }
 }
 
-type PlanSets = (BTreeSet<String>, BTreeSet<String>);
+// Card 45: the plan's shapes as the scan reads them — the pre-header
+// and nested base names, plus each pre-header base's real allocation
+// sites (the claim's subject identity).
+type PlanSets = (
+    BTreeSet<String>,
+    BTreeSet<String>,
+    BTreeMap<String, BTreeSet<usize>>,
+);
+
+// Card 45: a write-ledger subject — the table an event touched. A
+// site where the scan can name one; the binding's name otherwise (an
+// unresolvable base — a parameter, a call result — keeps the whole
+// by-name radius: it kills claims whose base bears the same name,
+// exactly as the name-keyed sets did).
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum WriteSubject {
+    Site(usize),
+    Name(String),
+}
 
 struct LaneSink<'a> {
     plans: &'a BTreeMap<NodeId, PlanSets>,
+    // Card 45: the lattice's node → site map, so the scan can key the
+    // write ledgers by the initializer's allocation site.
+    sites: &'a BTreeMap<NodeId, usize>,
     row_values: &'a BTreeSet<NodeId>,
     fast: BTreeMap<NodeId, FastStoreElig>,
     ctor: BTreeMap<NodeId, BTreeSet<NodeId>>,
     break_loops: BTreeSet<NodeId>,
-    other_writes: BTreeSet<String>,
-    fill_proofs: BTreeMap<String, super::super::facts::FillProof>,
+    other_writes: BTreeSet<WriteSubject>,
+    fill_proofs: BTreeMap<usize, super::super::facts::FillProof>,
     index_base: i64,
     claims: BTreeMap<(NodeId, String), LaneClaims>,
-    row_stored: BTreeSet<String>,
+    row_stored: BTreeSet<WriteSubject>,
     loop_depth: u32,
     active_loops: Vec<NodeId>,
     completed: Vec<(String, NodeId, BTreeSet<NodeId>)>,
@@ -239,14 +292,19 @@ impl Analyzer {
                 (
                     id,
                     (
-                        p.pre_header.iter().cloned().collect(),
+                        p.pre_header.iter().map(|pb| pb.name.clone()).collect(),
                         p.nested.iter().cloned().collect(),
+                        p.pre_header
+                            .iter()
+                            .map(|pb| (pb.name.clone(), pb.sites.clone()))
+                            .collect(),
                     ),
                 )
             })
             .collect();
         let mut sink = LaneSink {
             plans: &sets,
+            sites: &self.lattice.sites,
             row_values: &self.own.row_value_stores,
             fast: BTreeMap::new(),
             ctor: BTreeMap::new(),
@@ -313,9 +371,24 @@ impl Analyzer {
                 }
             }
         }
-        let mut claim_counts: BTreeMap<String, usize> = BTreeMap::new();
-        for (_, base) in sink.claims.keys() {
-            *claim_counts.entry(base.clone()).or_default() += 1;
+        // Card 45: the claims are counted per ALLOCATION SITE — two
+        // fills of one table under two names are two claims on one
+        // site and neither proofs (P22); two same-named fills of two
+        // different tables are two claims on two sites and each stands
+        // on its own. A claim whose base carries no plan sites cannot
+        // mint (its routes all decline), so it is not counted and
+        // never proofs.
+        let mut claim_counts: BTreeMap<usize, usize> = BTreeMap::new();
+        for (loop_id, base) in sink.claims.keys() {
+            if let Some(sites) = sink
+                .plans
+                .get(loop_id)
+                .and_then(|(_, _, sites)| sites.get(base))
+            {
+                for s in sites {
+                    *claim_counts.entry(*s).or_default() += 1;
+                }
+            }
         }
         for ((loop_id, base), rec) in &sink.claims {
             if rec.poisoned {
@@ -352,8 +425,29 @@ impl Analyzer {
             // binding-identity and conditional-store faces move to the
             // border_kills ledger below; the row_stored set itself
             // stays — the mint-decline replace law reads it.
-            let sole_writer = claim_counts.get(base).copied().unwrap_or(0) == 1
-                && !sink.other_writes.contains(base);
+            // Card 45: the one-writer story speaks SITES. The claim's
+            // sites are its plan base's real sites; every one must be
+            // claimed by this claim alone, and no write ledger entry
+            // may touch any of them. The name arm stays as the
+            // fallback radius for unresolvable bases (a parameter's
+            // store keyed by its name kills a same-named claim, as it
+            // always did).
+            let claim_sites = sink
+                .plans
+                .get(loop_id)
+                .and_then(|(_, _, sites)| sites.get(base))
+                .cloned()
+                .unwrap_or_default();
+            let sole_writer = !claim_sites.is_empty()
+                && claim_sites
+                    .iter()
+                    .all(|s| claim_counts.get(s).copied().unwrap_or(0) == 1)
+                && !claim_sites
+                    .iter()
+                    .any(|s| sink.other_writes.contains(&WriteSubject::Site(*s)))
+                && !sink
+                    .other_writes
+                    .contains(&WriteSubject::Name(base.clone()));
             let scalar = !rec.minted.is_empty()
                 && rec
                     .minted
@@ -381,15 +475,21 @@ impl Analyzer {
                 && unobserved_len
                 && !sink.border_kills.contains(&(*loop_id, base.clone()))
             {
-                sink.fill_proofs.insert(
-                    base.clone(),
-                    crate::shape::FillProof {
-                        starts_at_phys_zero,
-                        no_break,
-                        sole_writer,
-                        scalar,
-                    },
-                );
+                // Card 45: the proof is a property of each allocation
+                // site the claim's base can name — choose_len reads it
+                // by site, so it can only ever answer a lookup for one
+                // of these very tables.
+                for s in &claim_sites {
+                    sink.fill_proofs.insert(
+                        *s,
+                        crate::shape::FillProof {
+                            starts_at_phys_zero,
+                            no_break,
+                            sole_writer,
+                            scalar,
+                        },
+                    );
+                }
                 // The border seal rides the proof: the claim's key
                 // offset is the seal's arithmetic (all minted stores
                 // share one shape, so one k speaks for the claim).
@@ -601,7 +701,10 @@ fn scan_stmt(
                         )
                     })
                 {
-                    sink.other_writes.insert(name.clone());
+                    // Card 45: the dynamic-key ctor writes into the
+                    // table its own site names — never into whatever
+                    // other table a same-named binding holds elsewhere.
+                    sink.other_writes.insert(subject_of(sink, expr, name));
                 }
             }
             // Card 29: a binding declared inside the loop body under a
@@ -637,11 +740,29 @@ fn scan_stmt(
                     Some(Expr::Identifier { name: src, .. }) => env.get(src),
                     _ => None,
                 };
+                // Card 45: the site identity rides the same initializer
+                // rules — a table or ffi.new initializer names its
+                // site, a copy carries the source's sites, anything
+                // else is unresolvable.
+                let init_sites = match exprs.get(idx) {
+                    Some(e @ (Expr::TableCtor { .. } | Expr::Call { .. })) => {
+                        sink.sites.get(&e.id()).map(|&s| BTreeSet::from([s]))
+                    }
+                    Some(Expr::Identifier { name: src, .. }) => env.sites(src),
+                    _ => None,
+                };
                 if !matches!(exprs.get(idx), Some(Expr::TableCtor { entries, .. }) if entries.is_empty())
                 {
-                    sink.row_stored.insert(name.clone());
+                    let subject = match exprs.get(idx) {
+                        Some(e @ Expr::TableCtor { .. }) => {
+                            sink.sites.get(&e.id()).map(|&s| WriteSubject::Site(s))
+                        }
+                        _ => None,
+                    }
+                    .unwrap_or_else(|| WriteSubject::Name(name.clone()));
+                    sink.row_stored.insert(subject);
                 }
-                env.declare(name, init);
+                env.declare(name, init, init_sites);
                 for frame in frames.iter_mut() {
                     if frame.guard == *name {
                         frame.guard_shadow = true;
@@ -653,9 +774,27 @@ fn scan_stmt(
         Stmt::Assignment { name, expr, .. } => {
             scan_expr(expr, sink, frames, cond);
             if !matches!(expr, Expr::TableCtor { entries, .. } if entries.is_empty()) {
-                sink.row_stored.insert(name.clone());
+                let subject = match expr {
+                    Expr::TableCtor { .. } => {
+                        sink.sites.get(&expr.id()).map(|&s| WriteSubject::Site(s))
+                    }
+                    _ => None,
+                }
+                .unwrap_or_else(|| WriteSubject::Name(name.clone()));
+                sink.row_stored.insert(subject);
             }
-            env.assign(name);
+            // Card 45: the rebinding re-resolves the site identity —
+            // `t = {}` moves the name onto the new table's site, so a
+            // later store through the name keys the new site (and the
+            // old site stops answering for it).
+            let expr_sites = match expr {
+                e @ (Expr::TableCtor { .. } | Expr::Call { .. }) => {
+                    sink.sites.get(&e.id()).map(|&s| BTreeSet::from([s]))
+                }
+                Expr::Identifier { name: src, .. } => env.sites(src),
+                _ => None,
+            };
+            env.assign(name, expr_sites);
             // Card 29: the guard's own increment carries the seal's
             // step — it must be the canonical `guard = guard + const`
             // form, at the body's top level, exactly once per loop
@@ -718,11 +857,40 @@ fn scan_stmt(
             scan_expr(value, sink, frames, cond);
             let is_ctor = matches!(value, Expr::TableCtor { .. });
             let row_kind = is_ctor || sink.row_values.contains(&stmt.id());
-            claim_store(stmt.id(), obj, key, row_kind, frames, sink, cond);
+            // Card 45: the store's subject is the base binding's site
+            // where the scan can name it — the same resolution the
+            // env's decl/assign rules stamped.
+            let base_subjects = get_base_identifier(obj)
+                .and_then(|base| env.sites(base))
+                .map(|sites| {
+                    sites
+                        .iter()
+                        .map(|&s| WriteSubject::Site(s))
+                        .collect::<Vec<_>>()
+                });
+            claim_store(
+                stmt.id(),
+                obj,
+                key,
+                row_kind,
+                frames,
+                sink,
+                cond,
+                &base_subjects,
+            );
             if !sink.fast.contains_key(&stmt.id())
                 && let Some(base) = get_base_identifier(obj)
             {
-                sink.other_writes.insert(base.clone());
+                match &base_subjects {
+                    Some(subjects) => {
+                        for subject in subjects {
+                            sink.other_writes.insert(subject.clone());
+                        }
+                    }
+                    None => {
+                        sink.other_writes.insert(WriteSubject::Name(base.clone()));
+                    }
+                }
             }
             if is_ctor && let Some(base) = get_base_identifier(obj) {
                 for frame in frames.iter().rev() {
@@ -751,7 +919,7 @@ fn scan_stmt(
             sink.loop_starts.push(env.tick);
             let mut pushed = false;
             if let Some(guard) = plan_guard.as_deref()
-                && let Some((pre_header, nested)) = sink.plans.get(&stmt.id())
+                && let Some((pre_header, nested, base_sites)) = sink.plans.get(&stmt.id())
             {
                 // The entry fact is exact on EVERY entry or it is None.
                 // The guard's ConstEnv constant counts only if the
@@ -783,6 +951,7 @@ fn scan_stmt(
                     cond_base: cond + 1,
                     step: None,
                     step_broken: false,
+                    base_sites: base_sites.clone(),
                 });
                 pushed = true;
             }
@@ -854,17 +1023,28 @@ fn scan_stmt(
                 let t = then_env
                     .bindings
                     .get(&name)
-                    .copied()
-                    .flatten()
+                    .and_then(|f| f.entry)
                     .map(|c| c.value);
                 let e = else_env
                     .bindings
                     .get(&name)
-                    .copied()
-                    .flatten()
+                    .and_then(|f| f.entry)
                     .map(|c| c.value);
+                // Card 45: the site identity merges like the constant —
+                // a branch disagreement unresolves (the binding may
+                // hold either table; neither site speaks for it alone),
+                // agreement keeps it.
+                let sites = match (
+                    then_env.bindings.get(&name).and_then(|f| f.sites.clone()),
+                    else_env.bindings.get(&name).and_then(|f| f.sites.clone()),
+                ) {
+                    (Some(ts), Some(es)) if ts == es => Some(ts),
+                    _ => None,
+                };
                 if t != e || t.is_none() {
-                    env.assign(&name);
+                    env.assign(&name, sites);
+                } else {
+                    env.set_sites(&name, sites);
                 }
             }
         }
@@ -904,6 +1084,7 @@ fn scan_block(
     env.exit_block();
 }
 
+#[allow(clippy::too_many_arguments)]
 fn claim_store(
     stmt_id: NodeId,
     obj: &Expr,
@@ -912,7 +1093,19 @@ fn claim_store(
     frames: &[LaneFrame],
     sink: &mut LaneSink,
     cond: u32,
+    // Card 45: the base binding's site subjects, resolved by the
+    // caller out of the env (None = unresolvable — the name radius).
+    base_subjects: &Option<Vec<WriteSubject>>,
 ) {
+    // The row-store face's subjects: the table the store touched. The
+    // minted-store insert (below) and the after-frame insert both use
+    // it.
+    let row_subject = |base: &str| -> Vec<WriteSubject> {
+        match base_subjects {
+            Some(subjects) => subjects.clone(),
+            None => vec![WriteSubject::Name(base.to_string())],
+        }
+    };
     let Some(base) = get_base_identifier(obj) else {
         return;
     };
@@ -987,7 +1180,16 @@ fn claim_store(
         if !route_pre_header && !route_nested {
             continue;
         }
-        if row_kind && sink.row_stored.contains(base) {
+        // Card 45: the mint-decline replace law reads the table, not
+        // the name — a row store on any site the claim's base names
+        // declines it, and the name arm keeps the unresolvable radius.
+        if row_kind
+            && (sink.row_stored.contains(&WriteSubject::Name(base.clone()))
+                || frame.base_sites.get(base).is_some_and(|ss| {
+                    ss.iter()
+                        .any(|s| sink.row_stored.contains(&WriteSubject::Site(*s)))
+                }))
+        {
             continue;
         }
         if row_kind && sink.loop_depth != 1 {
@@ -1039,7 +1241,9 @@ fn claim_store(
                 rec.minted.push((stmt_id, k_phys));
             }
             if row_kind {
-                sink.row_stored.insert(base.clone());
+                for subject in row_subject(base) {
+                    sink.row_stored.insert(subject);
+                }
             }
             return;
         }
@@ -1055,7 +1259,9 @@ fn claim_store(
         }
     }
     if row_kind && matches!(obj, Expr::Identifier { .. }) {
-        sink.row_stored.insert(base.clone());
+        for subject in row_subject(base) {
+            sink.row_stored.insert(subject);
+        }
     }
 }
 
@@ -1069,7 +1275,7 @@ fn scan_expr(expr: &Expr, sink: &mut LaneSink, frames: &[LaneFrame], cond: u32) 
             let mut fresh = Vec::new();
             let mut env = ConstEnv::new();
             for p in params {
-                env.declare(p, None);
+                env.declare(p, None, None);
             }
             scan_stmts(body, &mut fresh, &mut env, sink, cond);
             sink.loop_depth = saved_depth;
@@ -1190,5 +1396,15 @@ fn scan_expr(expr: &Expr, sink: &mut LaneSink, frames: &[LaneFrame], cond: u32) 
         | Expr::SysExecCount { .. }
         | Expr::FfiModule { .. }
         | Expr::AsyncModule { .. } => {}
+    }
+}
+
+// Card 45: the write subject of a table-valued initializer — its
+// allocation site where the lattice named one, the binding's name
+// otherwise.
+fn subject_of(sink: &LaneSink<'_>, expr: &Expr, name: &str) -> WriteSubject {
+    match sink.sites.get(&expr.id()) {
+        Some(&s) => WriteSubject::Site(s),
+        None => WriteSubject::Name(name.to_string()),
     }
 }

@@ -554,11 +554,11 @@ impl<'a> IrLowerer<'a> {
                             false_block: gate_block,
                         });
                         self.current_block = fatal_block;
-                        for name in &plan.pre_header {
-                            if plan.pre_satisfied.contains(name) {
+                        for base in &plan.pre_header {
+                            if plan.pre_satisfied.contains(&base.name) {
                                 continue;
                             }
-                            let t_reg = ptr_of(self.read_var(name)?.reg)?;
+                            let t_reg = ptr_of(self.read_var(&base.name)?.reg)?;
                             let big = self.next_reg();
                             self.emit(bridges::load_int(Reg::new(big), i64::MAX));
                             let big_off = self.next_reg();
@@ -578,11 +578,11 @@ impl<'a> IrLowerer<'a> {
                         self.emit(bridges::load_int(Reg::new(k_reg), off));
                         reserve_offset_reg = Some(Reg::new(k_reg));
                     }
-                    for name in &plan.pre_header {
-                        if plan.pre_satisfied.contains(name) {
+                    for base in &plan.pre_header {
+                        if plan.pre_satisfied.contains(&base.name) {
                             continue;
                         }
-                        let t_reg = ptr_of(self.read_var(name)?.reg)?;
+                        let t_reg = ptr_of(self.read_var(&base.name)?.reg)?;
                         self.emit_table_reserve(t_reg, b_reg, reserve_offset_reg);
                     }
                     self.emit_cond_temp_frees(stmt);

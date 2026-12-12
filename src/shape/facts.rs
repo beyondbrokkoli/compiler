@@ -120,9 +120,22 @@ pub struct SealPlan {
     pub step: i64,
 }
 
+// Card 45: a plan base speaks its allocation sites. The reserve and
+// the claim are properties of the TABLE, and the table's identity is
+// its site (the lattice's own key) — the name is only how the
+// lowerer's read_var reaches the register (Card 48 replaces that with
+// a binding key). sites holds the base's real lattice sites (root and
+// ghost sentinels excluded — Card 44's no-local-no-claim law already
+// dropped bases with none).
+#[derive(Clone, Debug)]
+pub struct PlanBase {
+    pub name: String,
+    pub sites: BTreeSet<usize>,
+}
+
 #[derive(Clone, Debug)]
 pub struct ReservePlan {
-    pub pre_header: Vec<String>,
+    pub pre_header: Vec<PlanBase>,
     pub pre_satisfied: Vec<String>,
     pub nested: Vec<String>,
     pub ctor_reserves: BTreeSet<NodeId>,
@@ -295,7 +308,11 @@ pub struct ShapeFacts {
     // contiguity law pins the guard step to 1, so the law's final
     // border value is guard_final + k - (base-0 ? 1 : 0).
     pub border_seals: BTreeMap<NodeId, BTreeMap<String, i64>>,
-    pub fill_proofs: BTreeMap<String, FillProof>,
+    // Card 45: keyed by ALLOCATION SITE — two tables are the same
+    // table exactly when their sites are equal, so a proof minted for
+    // one table can never answer a lookup for another (the by-name
+    // key this replaces answered any site whose birth name matched).
+    pub fill_proofs: BTreeMap<usize, FillProof>,
     pub site_names: BTreeMap<usize, String>,
     pub stored_ctor_parents: BTreeSet<usize>,
     pub substitutions: BTreeMap<usize, Ty>,

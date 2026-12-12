@@ -7,7 +7,7 @@ use super::core::{
     RowLineage, SPARSE_THRESHOLD, TableShape, is_ghost, is_root,
 };
 use super::facts;
-use super::facts::{FastStoreElig, KeyShape, ReservePlan, ShapeFacts};
+use super::facts::{FastStoreElig, KeyShape, PlanBase, ReservePlan, ShapeFacts};
 use super::helpers::{const_key_value, extract_guard, guard_key_shape};
 use super::ty::{
     AdoptKind, AdoptWitness, Ty, adopt_kind_rank, arith_ty, contains_any, decided, first_any_flip,
@@ -340,7 +340,7 @@ struct LayoutFactsState {
     reserve_plans: BTreeMap<NodeId, super::facts::ReservePlan>,
     seal_plans: BTreeMap<NodeId, BTreeMap<String, super::facts::SealPlan>>,
     border_seals: BTreeMap<NodeId, BTreeMap<String, i64>>,
-    fill_proofs: BTreeMap<String, super::facts::FillProof>,
+    fill_proofs: BTreeMap<usize, super::facts::FillProof>,
     verdicts: Vec<LayoutVerdict>,
 }
 
@@ -1129,19 +1129,24 @@ impl Recorded {
             cell_children.entry(parent).or_default().extend(kids);
         }
 
-        let mint_caps: BTreeSet<&str> = self
+        // Card 45: pre_satisfied is a property of the allocation site —
+        // a base is pre-satisfied when one of its real sites is an
+        // ffi.new mint's site (the mint was born with its capacity, so
+        // the plan's reserve is already answered). The by-name lookup
+        // this replaces (`mint_caps.contains(base-name)`) answered any
+        // binding that happened to carry the mint's birth name.
+        let mint_sites: BTreeSet<usize> = self
             .chk
             .ffi_mints
-            .values()
-            .filter(|m| !m.name.is_empty())
-            .map(|m| m.name.as_str())
+            .keys()
+            .filter_map(|id| self.lattice.sites.get(id).copied())
             .collect();
         for plan in self.layout.reserve_plans.values_mut() {
             plan.pre_satisfied = plan
                 .pre_header
                 .iter()
-                .filter(|n| mint_caps.contains(n.as_str()))
-                .cloned()
+                .filter(|pb| pb.sites.iter().any(|s| mint_sites.contains(s)))
+                .map(|pb| pb.name.clone())
                 .collect();
         }
 

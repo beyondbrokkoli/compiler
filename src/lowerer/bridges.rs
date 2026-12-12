@@ -408,8 +408,13 @@ pub(super) fn choose_len(facts: &ShapeFacts, site: Option<usize>, surface: &Surf
         if facts.layouts.get(site) != Some(&LayoutVerdict::Dense) {
             return None;
         }
-        let name = facts.site_names.get(&site)?;
-        let proof = facts.fill_proofs.get(name)?;
+        // Card 45: the proof is keyed by ALLOCATION SITE — two tables
+        // are the same table exactly when their sites are equal, so a
+        // proof minted for one table can never answer a lookup for
+        // another (the by-name hop this replaced answered any site
+        // whose birth name matched: P3's second table rode the first
+        // table's prefix run through the shared name `t`).
+        let proof = facts.fill_proofs.get(&site)?;
         proof.is_prefix_run().then_some(())
     })();
     if proven.is_some() {

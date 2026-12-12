@@ -790,6 +790,18 @@ pub fn render_shape(facts: &ShapeFacts, ast: &[Stmt]) -> String {
                     v.join(" ")
                 }
             };
+            // Card 45: the pre-header carries plan bases; the rendered
+            // line keeps the names only (the sites ride in the facts).
+            let base_names = |v: &[crate::shape::PlanBase]| {
+                if v.is_empty() {
+                    "—".to_string()
+                } else {
+                    v.iter()
+                        .map(|pb| pb.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                }
+            };
             let ctors = plan
                 .ctor_reserves
                 .iter()
@@ -805,7 +817,7 @@ pub fn render_shape(facts: &ShapeFacts, ast: &[Stmt]) -> String {
             emitf(format!(
                 "  loop @line {} pre [{}] pre-sat [{}] nested [{}] ctor-reserves [{}] key-offset {}",
                 line_of(*loop_id),
-                names(&plan.pre_header),
+                base_names(&plan.pre_header),
                 names(&plan.pre_satisfied),
                 names(&plan.nested),
                 ctors,
