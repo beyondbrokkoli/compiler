@@ -826,6 +826,43 @@ pub fn render_shape(facts: &ShapeFacts, ast: &[Stmt]) -> String {
         }
     }
 
+    // Card 46: the lane's three facts-level censuses — until now
+    // seal plans, border seals and fill proofs were invisible to
+    // --dump-shape (facts-level only; no IR moves).
+    if !facts.seal_plans.is_empty() {
+        emitf("seal-plans:".into());
+        for (loop_id, seals) in &facts.seal_plans {
+            for (base, sp) in seals {
+                emitf(format!(
+                    "  loop @line {} base {} k {} step {}",
+                    line_of(*loop_id),
+                    base,
+                    sp.k,
+                    sp.step,
+                ));
+            }
+        }
+    }
+    if !facts.border_seals.is_empty() {
+        emitf("border-seals:".into());
+        for (loop_id, seals) in &facts.border_seals {
+            for (base, k) in seals {
+                emitf(format!(
+                    "  loop @line {} base {} k {}",
+                    line_of(*loop_id),
+                    base,
+                    k,
+                ));
+            }
+        }
+    }
+    if !facts.fill_proofs.is_empty() {
+        emitf("fill-proofs:".into());
+        for (site, proof) in &facts.fill_proofs {
+            emitf(format!("  site {} prefix-run {}", site, proof.prefix_run,));
+        }
+    }
+
     if let Some(elem) = &facts.boundary_elem {
         emitf("boundary-elem:".into());
         emitf(format!(

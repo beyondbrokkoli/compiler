@@ -182,6 +182,54 @@ enum WriteSubject {
     Name(String),
 }
 
+// Card 46: the kill reasons. ONE event records the reason(s) it gives
+// — the same event used to be inserted into two or three parallel
+// sets — and each proof declares the reasons it tolerates (the law
+// table on `Claim`):
+//   - ObservableRead: a mid-loop read of the base that can observe
+//     the written extent (Card 33's behind-the-cursor reads, the
+//     read-sights resolve, and the extent face of a `#` read).
+//   - FieldRead: a mid-loop Field read of the base (the str lane's
+//     ghost key, outside the guard-offset algebra).
+//   - ConditionalStore: a store minted under control flow — its
+//     skipped iterations would leave the extent story short.
+//   - BaseRebound: the base's binding shadowed or reassigned
+//     mid-loop — the exit seal would resolve the wrong table.
+//   - StepBroken: the guard's uniform-constant-step story broken (a
+//     shadow of the guard's name, a non-canonical or non-unit
+//     increment) — the extent arithmetic is dead.
+//   - Break: the loop broke — the exit is not the loop's natural one.
+//   - LenObserved: a mid-loop `#` read of the base — the running Lua
+//     length is observable, which the border face cannot replay. It
+//     rides BESIDE ObservableRead on the same event (the read
+//     observes both faces); no event carries it alone today, so the
+//     len seal's tolerance of it is a declaration, not an escape.
+// A late guard write is NOT a kill: it poisons (ClaimState::Poisoned)
+// — the whole claim dies, mints and offset alike.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum Kill {
+    ObservableRead,
+    FieldRead,
+    ConditionalStore,
+    BaseRebound,
+    StepBroken,
+    Break,
+    LenObserved,
+}
+
+// Card 46: the claim's life. Live — the mints stand. Declined — the
+// Q4 step decline removed the mints but the claim stayed COHERENT, so
+// the key offset survives for the reserve envelope. Poisoned — the
+// claim is incoherent (a collapse, a late guard write, a wrong-guard
+// store): everything dies, the offset retracts too.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+enum ClaimState {
+    #[default]
+    Live,
+    Declined,
+    Poisoned,
+}
+
 struct LaneSink<'a> {
     plans: &'a BTreeMap<NodeId, PlanSets>,
     // Card 45: the lattice's node → site map, so the scan can key the
@@ -190,43 +238,30 @@ struct LaneSink<'a> {
     row_values: &'a BTreeSet<NodeId>,
     fast: BTreeMap<NodeId, FastStoreElig>,
     ctor: BTreeMap<NodeId, BTreeSet<NodeId>>,
-    break_loops: BTreeSet<NodeId>,
     other_writes: BTreeSet<WriteSubject>,
     fill_proofs: BTreeMap<usize, super::super::facts::FillProof>,
     index_base: i64,
-    claims: BTreeMap<(NodeId, String), LaneClaims>,
+    claims: BTreeMap<(NodeId, String), Claim>,
     row_stored: BTreeSet<WriteSubject>,
     loop_depth: u32,
     active_loops: Vec<NodeId>,
     completed: Vec<(String, NodeId, BTreeSet<NodeId>)>,
     late_assigned: BTreeSet<NodeId>,
-    // Card 29: the seal-kill ledger. seal_kills is (loop, base)-scoped
-    // (a mid-loop read of the base that can observe the running
-    // extent — Card 33 narrows the read kill to exactly those; a store
-    // minted under control flow, the base's binding shadowed or
-    // reassigned mid-loop);
-    // seal_loop_kills is loop-scoped (the guard's increment left the
-    // uniform-constant form). steps records each planned loop's final
-    // step verdict at its frame pop — None means unsealable.
-    seal_kills: BTreeSet<(NodeId, String)>,
-    seal_loop_kills: BTreeSet<NodeId>,
+    // Card 46: THE kill ledger — (loop, base) → the reasons recorded
+    // against the claim, one insert per event face. Replaces
+    // seal_kills + border_kills + len_reads: which kill kills which
+    // proof is now the proofs' own tolerance lists (Claim::len_seal,
+    // Claim::border_proof), not a distributed insert discipline.
+    // loop_kills holds the LOOP-scoped reasons (the guard's story
+    // broke, the loop broke) — loop facts, not claim facts — and the
+    // finalization unions them into every claim of the loop. steps
+    // keeps the step VALUE (None means the story broke) for the seal
+    // plan's extent arithmetic; read_sights keeps Card 33's deferred
+    // reads (values, resolved against the claim's own key offset —
+    // the resolution lands in `kills`).
+    kills: BTreeMap<(NodeId, String), BTreeSet<Kill>>,
+    loop_kills: BTreeMap<NodeId, BTreeSet<Kill>>,
     steps: BTreeMap<NodeId, Option<i64>>,
-    // Card 30: the in-loop `#` reads of a claimed base — the running
-    // Lua length is observable, and the border face (the exit seal and
-    // the Stamp promotion it justifies) answers it only through the
-    // checked lane's per-store walk. A claim with one loses its
-    // FillProof; the len seal's own kill (seal_kills) already fired.
-    len_reads: BTreeSet<(NodeId, String)>,
-    // Card 32: the border proof's own kill ledger — the kills that
-    // break the EXIT border seal but not the cell-read story. A
-    // mid-loop rebind or shadow of the base moves the table the exit
-    // block would seal, and a store minted under control flow breaks
-    // the contiguity the border law stands on; both also fire
-    // seal_kills (the len seal dies with them). The cell-read kills
-    // (an Index/Field read of the base) stay seal_kills' alone: a read
-    // observes len, never border, so the border proof survives them —
-    // the arm's own len maintenance keeps the reads honest.
-    border_kills: BTreeSet<(NodeId, String)>,
     // Card 30: the border-seal plans, collected beside the FillProofs
     // — (loop, base) -> the claim's key offset k. Only proof-carrying
     // claims land here; the lowerer emits under --len=run alone.
@@ -246,8 +281,12 @@ struct LaneSink<'a> {
     loop_starts: Vec<u64>,
 }
 
+// Card 46: ONE claim object. The proofs are its methods: each declares
+// the kill reasons it tolerates, and the conjuncts it still checks
+// itself (the entry fact, the sole-writer count, the scalar face) are
+// the ones that are not kill events.
 #[derive(Default)]
-struct LaneClaims {
+struct Claim {
     shapes: BTreeSet<KeyShape>,
     minted: Vec<(NodeId, i64)>,
     // The claim's ENTRY fact — the guard's exact value when the loop
@@ -279,7 +318,39 @@ struct LaneClaims {
     // an INCOHERENT claim retracts it (a collapse, a late guard
     // assignment, a wrong-guard store — the poisons below).
     offset_k: Option<i64>,
-    poisoned: bool,
+    kills: BTreeSet<Kill>,
+    state: ClaimState,
+}
+
+impl Claim {
+    fn poisoned(&self) -> bool {
+        self.state == ClaimState::Poisoned
+    }
+
+    // Card 46, the tolerance table, the len seal row: tolerates
+    // LenObserved and nothing else. The loop-scoped kills (Break,
+    // StepBroken) ride in the same set — the finalization unions
+    // them in.
+    fn sealable(&self) -> bool {
+        !self.kills.iter().any(|k| *k != Kill::LenObserved)
+    }
+
+    // Card 46, the tolerance table, the border proof row: tolerates
+    // ObservableRead and FieldRead (a read observes len, never
+    // border — Card 32's law, now a table row instead of a
+    // distributed invariant). Verdict: the claim's key offset k, the
+    // seal's arithmetic — None means no proof.
+    fn border_proof(&self) -> Option<i64> {
+        if self.kills.contains(&Kill::ConditionalStore)
+            || self.kills.contains(&Kill::BaseRebound)
+            || self.kills.contains(&Kill::StepBroken)
+            || self.kills.contains(&Kill::Break)
+            || self.kills.contains(&Kill::LenObserved)
+        {
+            return None;
+        }
+        self.minted.first().map(|&(_, k)| k)
+    }
 }
 
 impl Analyzer {
@@ -315,14 +386,11 @@ impl Analyzer {
             completed: Vec::new(),
             late_assigned: BTreeSet::new(),
             index_base: self.surface.index_base(),
-            break_loops: BTreeSet::new(),
             other_writes: BTreeSet::new(),
             fill_proofs: BTreeMap::new(),
-            seal_kills: BTreeSet::new(),
-            seal_loop_kills: BTreeSet::new(),
+            kills: BTreeMap::new(),
+            loop_kills: BTreeMap::new(),
             steps: BTreeMap::new(),
-            len_reads: BTreeSet::new(),
-            border_kills: BTreeSet::new(),
             border_seals: BTreeMap::new(),
             read_sights: BTreeMap::new(),
             loop_starts: Vec::new(),
@@ -350,7 +418,10 @@ impl Analyzer {
                 None => false,
             };
             if !honest {
-                sink.seal_kills.insert((*loop_id, base.clone()));
+                sink.kills
+                    .entry((*loop_id, base.clone()))
+                    .or_default()
+                    .insert(Kill::ObservableRead);
             }
         }
         for (loop_id, hits) in sink.ctor {
@@ -390,8 +461,20 @@ impl Analyzer {
                 }
             }
         }
+        // Card 46: the claim's kill set — its own ledger entries (the
+        // claim-scoped events) united with the loop-scoped ones (the
+        // guard's story broke, the loop broke). From here the proofs
+        // read nothing but the claim.
+        for ((loop_id, base), rec) in sink.claims.iter_mut() {
+            if let Some(ks) = sink.kills.get(&(*loop_id, base.clone())) {
+                rec.kills.extend(ks.iter().copied());
+            }
+            if let Some(ks) = sink.loop_kills.get(loop_id) {
+                rec.kills.extend(ks.iter().copied());
+            }
+        }
         for ((loop_id, base), rec) in &sink.claims {
-            if rec.poisoned {
+            if rec.poisoned() {
                 continue;
             }
             // Card 30: the physical-zero conjunct is base-agnostic —
@@ -402,7 +485,7 @@ impl Analyzer {
             // conjunct was the 1-based definition of "physical zero"
             // talking, and it kept every base-0 prefix fill out of the
             // Run-mode proofs — the unification gap. The entry fact is
-            // the claim's own ConstEnv constant (LaneClaims::entry):
+            // the claim's own ConstEnv constant (Claim::entry):
             // exact or absent, never a shape-derived bound — the bound
             // admitted a first store above physical zero and the
             // proof's border stamp lied with it.
@@ -413,7 +496,7 @@ impl Analyzer {
                         .iter()
                         .all(|(_, k)| entry.checked_add(*k) == Some(0))
             });
-            let no_break = !sink.break_loops.contains(loop_id);
+            let no_break = !rec.kills.contains(&Kill::Break);
             // Card 32: sole_writer drops its row_stored conjunct. The
             // conjunct refused every row-valued fill — the birth mint
             // inserts the base into row_stored — which kept the whole
@@ -422,9 +505,10 @@ impl Analyzer {
             // row store that declined the mint) is other_writes'
             // jurisdiction: every non-minted IndexAssign to the base
             // lands there, so the one-writer story is unchanged. The
-            // binding-identity and conditional-store faces move to the
-            // border_kills ledger below; the row_stored set itself
-            // stays — the mint-decline replace law reads it.
+            // binding-identity and conditional-store faces are kill
+            // events (BaseRebound, ConditionalStore) on the claim's
+            // own set now; the row_stored ledger itself stays — the
+            // mint-decline replace law reads it.
             // Card 45: the one-writer story speaks SITES. The claim's
             // sites are its plan base's real sites; every one must be
             // claimed by this claim alone, and no write ledger entry
@@ -458,47 +542,33 @@ impl Analyzer {
             // the contiguous-prefix end, so the fill must advance by
             // one (a stride fill leaves gaps the reserve's high-water
             // stamp would lie about). And a mid-loop `#` read observes
-            // the running Lua length, which no exit stamp can replay.
-            // Card 32: the border_kills conjunct — a mid-loop rebind
-            // or shadow of the base, or a store under control flow,
-            // kills the border proof here while the len seal's own
-            // ledger (seal_kills, which these also feed) kills the len
-            // face; the cell-read kills live only in seal_kills, so a
-            // read of the base spares the border proof.
+            // the running Lua length, which no exit stamp can replay
+            // (LenObserved — Card 32's cell-read kills, ObservableRead
+            // and FieldRead, are this proof's TOLERATED reasons: a
+            // read observes len, never border).
             let contiguous = sink.steps.get(loop_id).copied().flatten() == Some(1);
-            let unobserved_len = !sink.len_reads.contains(&(*loop_id, base.clone()));
             if starts_at_phys_zero
                 && no_break
                 && sole_writer
                 && scalar
                 && contiguous
-                && unobserved_len
-                && !sink.border_kills.contains(&(*loop_id, base.clone()))
+                && let Some(border_k) = rec.border_proof()
             {
                 // Card 45: the proof is a property of each allocation
                 // site the claim's base can name — choose_len reads it
                 // by site, so it can only ever answer a lookup for one
                 // of these very tables.
                 for s in &claim_sites {
-                    sink.fill_proofs.insert(
-                        *s,
-                        crate::shape::FillProof {
-                            starts_at_phys_zero,
-                            no_break,
-                            sole_writer,
-                            scalar,
-                        },
-                    );
+                    sink.fill_proofs
+                        .insert(*s, crate::shape::FillProof { prefix_run: true });
                 }
                 // The border seal rides the proof: the claim's key
                 // offset is the seal's arithmetic (all minted stores
                 // share one shape, so one k speaks for the claim).
-                if let Some(&(_, k)) = rec.minted.first() {
-                    sink.border_seals
-                        .entry(*loop_id)
-                        .or_default()
-                        .insert(base.clone(), k);
-                }
+                sink.border_seals
+                    .entry(*loop_id)
+                    .or_default()
+                    .insert(base.clone(), border_k);
             }
         }
         self.layout.fill_proofs = sink.fill_proofs;
@@ -512,15 +582,13 @@ impl Analyzer {
         // minted stores are all scalar (pre_header direct fills — the
         // row_reserve route keeps its in-arm maintenance), the loop
         // never broke, the guard kept its uniform constant step, and
-        // nothing killed the claim: no mid-loop read of the base that
-        // can observe the running extent (Card 33's exactness — the
-        // at-or-ahead guard-offset reads spare the seal), no store
-        // minted under control flow, no shadowing or
-        // reassignment of the base or the guard's form mid-loop.
+        // nothing killed the claim (Card 46: the len seal tolerates
+        // LenObserved and nothing else — every other reason on the
+        // claim's own set, loop-scoped ones included, is fatal).
         let mut seal_plans: BTreeMap<NodeId, BTreeMap<String, super::super::facts::SealPlan>> =
             BTreeMap::new();
         for ((loop_id, base), rec) in &sink.claims {
-            if rec.poisoned || rec.minted.is_empty() {
+            if rec.poisoned() || rec.minted.is_empty() {
                 continue;
             }
             let scalar_only = rec
@@ -530,10 +598,7 @@ impl Analyzer {
             if !scalar_only {
                 continue;
             }
-            if sink.break_loops.contains(loop_id)
-                || sink.seal_loop_kills.contains(loop_id)
-                || sink.seal_kills.contains(&(*loop_id, base.clone()))
-            {
+            if !rec.sealable() {
                 continue;
             }
             let Some(step) = sink.steps.get(loop_id).copied().flatten() else {
@@ -542,7 +607,7 @@ impl Analyzer {
             // D3 Q4 conjunct 2, belt on the seal itself: only a unit
             // ascending step's extent formula lands on the written
             // frontier; a stride's `guard_final + (k + 1 - step)` stamps
-            // past the skipped slots. (The frame pop already poisoned
+            // past the skipped slots. (The frame pop already declined
             // non-unit-step claims — this is the seal's own guard.)
             if step != 1 {
                 continue;
@@ -550,7 +615,7 @@ impl Analyzer {
             // D3 Q4 conjunct 1, belt on the seal: the claim's first key
             // must land on physical zero, or the extent stamps past the
             // unwritten prefix below it. The fact is the claim's own
-            // ConstEnv entry (exact or absent — LaneClaims::entry), so
+            // ConstEnv entry (exact or absent — Claim::entry), so
             // the belt is not relying on the mint's gate: it IS the
             // same exactness, read from the claim.
             let starts_at_zero = rec.entry.is_some_and(|entry| {
@@ -583,12 +648,12 @@ enum Sighting {
 impl LaneSink<'_> {
     fn poison(&mut self, loop_id: NodeId, base: &str) {
         let rec = self.claims.entry((loop_id, base.to_string())).or_default();
-        if rec.poisoned {
+        if rec.poisoned() {
             return;
         }
         let dead = std::mem::take(&mut rec.minted);
         rec.offset_k = None;
-        rec.poisoned = true;
+        rec.state = ClaimState::Poisoned;
         for (stmt_id, _) in dead {
             self.fast.remove(&stmt_id);
         }
@@ -614,6 +679,11 @@ impl LaneSink<'_> {
                 continue;
             };
             let dead = std::mem::take(&mut rec.minted);
+            // Card 46: the Q4 step decline is a Declined state, not a
+            // poison — a poisoned claim never downgrades to Declined.
+            if rec.state != ClaimState::Poisoned {
+                rec.state = ClaimState::Declined;
+            }
             for (stmt_id, _) in dead {
                 self.fast.remove(&stmt_id);
             }
@@ -622,7 +692,7 @@ impl LaneSink<'_> {
 
     fn book_sighting(&mut self, loop_id: NodeId, base: &str, shape: KeyShape) -> Sighting {
         let rec = self.claims.entry((loop_id, base.to_string())).or_default();
-        if rec.poisoned {
+        if rec.poisoned() {
             return Sighting::Decline;
         }
         if !rec.shapes.insert(shape) {
@@ -630,7 +700,7 @@ impl LaneSink<'_> {
         }
         if rec.shapes.len() > 1 {
             let dead = std::mem::take(&mut rec.minted);
-            rec.poisoned = true;
+            rec.state = ClaimState::Poisoned;
             for (stmt_id, _) in dead {
                 self.fast.remove(&stmt_id);
             }
@@ -714,16 +784,22 @@ fn scan_stmt(
             for (idx, name) in names.iter().enumerate() {
                 for frame in frames.iter() {
                     if frame.pre_header.contains(name) || frame.nested.contains(name) {
-                        sink.seal_kills.insert((frame.loop_id, name.clone()));
-                        // Card 32: the rebinding face kills the border
-                        // proof too — the exit seal would stamp the
-                        // replacement's table.
-                        sink.border_kills.insert((frame.loop_id, name.clone()));
+                        // Card 46: ONE event, ONE reason — BaseRebound
+                        // (both proofs forbid it; the exit seal would
+                        // stamp the replacement's table).
+                        sink.kills
+                            .entry((frame.loop_id, name.clone()))
+                            .or_default()
+                            .insert(Kill::BaseRebound);
                     }
                     if frame.guard == *name {
                         // The guard's own name shadowed mid-loop: the
-                        // uniform-increment story is over.
-                        sink.seal_loop_kills.insert(frame.loop_id);
+                        // uniform-increment story is over (StepBroken,
+                        // loop-scoped).
+                        sink.loop_kills
+                            .entry(frame.loop_id)
+                            .or_default()
+                            .insert(Kill::StepBroken);
                     }
                 }
                 let init = match exprs.get(idx) {
@@ -831,11 +907,13 @@ fn scan_stmt(
                     }
                 }
                 if frame.pre_header.contains(name) || frame.nested.contains(name) {
-                    sink.seal_kills.insert((frame.loop_id, name.clone()));
-                    // Card 32: the reassignment moves the table the
-                    // exit block would seal — the border proof dies
-                    // with the len seal's kill.
-                    sink.border_kills.insert((frame.loop_id, name.clone()));
+                    // Card 46: ONE event, ONE reason — BaseRebound (the
+                    // reassignment moves the table the exit block would
+                    // seal; both proofs forbid it).
+                    sink.kills
+                        .entry((frame.loop_id, name.clone()))
+                        .or_default()
+                        .insert(Kill::BaseRebound);
                 }
             }
             sink.note_late_assignment(name);
@@ -978,6 +1056,13 @@ fn scan_stmt(
                 // keeps `offset_k`).
                 if step != Some(1) {
                     sink.decline_step(frame.loop_id);
+                    // Card 46: the step story is dead — StepBroken,
+                    // loop-scoped, inherited by every claim of the
+                    // loop.
+                    sink.loop_kills
+                        .entry(frame.loop_id)
+                        .or_default()
+                        .insert(Kill::StepBroken);
                 }
                 sink.completed.push((
                     plan_guard.expect("pushed implies a guard"),
@@ -1061,7 +1146,12 @@ fn scan_stmt(
         }
         Stmt::Break { .. } => {
             if let Some(frame) = frames.last() {
-                sink.break_loops.insert(frame.loop_id);
+                // Card 46: Break is loop-scoped — every claim of the
+                // loop inherits it at the finalization's union.
+                sink.loop_kills
+                    .entry(frame.loop_id)
+                    .or_default()
+                    .insert(Kill::Break);
             }
         }
     }
@@ -1218,11 +1308,14 @@ fn claim_store(
             // ledgers keep their kills, since the claim's extent
             // story is dead either way.
             if cond != frame.cond_base {
-                sink.seal_kills.insert((frame.loop_id, base.clone()));
-                // Card 32: a store under control flow breaks the
-                // contiguity the border law stands on — the border
-                // proof dies with the len seal's kill.
-                sink.border_kills.insert((frame.loop_id, base.clone()));
+                // Card 46: ONE event, ONE reason — ConditionalStore (a
+                // store under control flow breaks the contiguity the
+                // border law stands on AND the extent story the len
+                // seal replays; both proofs forbid it).
+                sink.kills
+                    .entry((frame.loop_id, base.clone()))
+                    .or_default()
+                    .insert(Kill::ConditionalStore);
                 return;
             }
             if !starts_at_zero {
@@ -1333,7 +1426,10 @@ fn scan_expr(expr: &Expr, sink: &mut LaneSink, frames: &[LaneFrame], cond: u32) 
                             None => false,
                         };
                         if !spared {
-                            sink.seal_kills.insert((frame.loop_id, base.clone()));
+                            sink.kills
+                                .entry((frame.loop_id, base.clone()))
+                                .or_default()
+                                .insert(Kill::ObservableRead);
                         }
                     }
                 }
@@ -1347,11 +1443,16 @@ fn scan_expr(expr: &Expr, sink: &mut LaneSink, frames: &[LaneFrame], cond: u32) 
             // the guard-offset algebra the exactness spare speaks;
             // whether the string map's independence from the dense
             // extent earns it a spare is its own card (the str lane's
-            // laws are the lead's territory).
+            // laws are the lead's territory). Card 46: FieldRead is
+            // the len seal's reason and the border proof's TOLERATED
+            // one (a read observes len, never border).
             if let Some(base) = get_base_identifier(obj) {
                 for frame in frames.iter() {
                     if frame.pre_header.contains(base) || frame.nested.contains(base) {
-                        sink.seal_kills.insert((frame.loop_id, base.clone()));
+                        sink.kills
+                            .entry((frame.loop_id, base.clone()))
+                            .or_default()
+                            .insert(Kill::FieldRead);
                     }
                 }
             }
@@ -1363,14 +1464,17 @@ fn scan_expr(expr: &Expr, sink: &mut LaneSink, frames: &[LaneFrame], cond: u32) 
             {
                 for frame in frames.iter() {
                     if frame.pre_header.contains(base) || frame.nested.contains(base) {
-                        sink.seal_kills.insert((frame.loop_id, base.clone()));
-                        // Card 30: the border face's own ledger — the
-                        // running Lua length is observable mid-loop,
-                        // so the claim's FillProof (and with it the
-                        // exit border seal and the Stamp promotion)
-                        // dies; the checked lane walks the running
-                        // count instead.
-                        sink.len_reads.insert((frame.loop_id, base.clone()));
+                        // Card 46: ONE event, TWO faces — the `#` read
+                        // observes the written extent (ObservableRead,
+                        // which the len seal forbids) AND the running
+                        // Lua length (LenObserved, which the border
+                        // proof forbids: no exit stamp can replay it —
+                        // Card 30's law, the Stamp promotion dies with
+                        // the proof and the checked lane walks the
+                        // running count instead).
+                        let ks = sink.kills.entry((frame.loop_id, base.clone())).or_default();
+                        ks.insert(Kill::ObservableRead);
+                        ks.insert(Kill::LenObserved);
                     }
                 }
             }

@@ -415,7 +415,7 @@ pub(super) fn choose_len(facts: &ShapeFacts, site: Option<usize>, surface: &Surf
         // whose birth name matched: P3's second table rode the first
         // table's prefix run through the shared name `t`).
         let proof = facts.fill_proofs.get(&site)?;
-        proof.is_prefix_run().then_some(())
+        proof.prefix_run.then_some(())
     })();
     if proven.is_some() {
         LenWitness::Stamp

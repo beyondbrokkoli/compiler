@@ -74,24 +74,14 @@ pub enum KeyShape {
     GuardOffset(i64),
 }
 
+// Card 46: the border proof's VERDICT. The four conjunct booleans
+// this struct once carried (starts_at_phys_zero, no_break,
+// sole_writer, scalar) are the claim's own border_proof() check's
+// conjuncts now — computed once at the lane's finalization, never
+// read again; the fact the lowerer consumes is the verdict alone.
 #[derive(Debug, Clone, Copy)]
 pub struct FillProof {
-    pub starts_at_phys_zero: bool,
-    pub no_break: bool,
-    // Card 32: sole_writer no longer excludes row-valued fills — the
-    // birth mint's row_stored insertion refused the whole `t[i] = {}`
-    // family the border face; the one-writer story (one claim, no
-    // other store to the base) is what the proof stands on, and the
-    // border_kills ledger carries the rebind/shadow and
-    // conditional-store faces the mint-time gate checks beside this.
-    pub sole_writer: bool,
-    pub scalar: bool,
-}
-
-impl FillProof {
-    pub fn is_prefix_run(&self) -> bool {
-        self.starts_at_phys_zero && self.no_break && self.sole_writer && self.scalar
-    }
+    pub prefix_run: bool,
 }
 
 #[derive(Clone, Debug)]
