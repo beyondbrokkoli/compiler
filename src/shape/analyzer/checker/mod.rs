@@ -1,3 +1,4 @@
+use super::BindingKey;
 use super::WalkState;
 use super::omni;
 use crate::shape::TableShape;
@@ -190,7 +191,22 @@ pub(super) struct Checker {
     builtin_verbs: BTreeMap<NodeId, BuiltinVerb>,
     ffi_mints: BTreeMap<NodeId, FfiMint>,
     cdef_registry: BTreeMap<String, CdefRow>,
-    mint_caps: BTreeMap<String, i64>,
+    // Card 48: keyed by the mint's BINDING key — the walk's recorded
+    // resolution of the decl that bound the ffi.new. A same-named
+    // binding in another scope is a different key and never answers
+    // for the mint's capacity (the by-name lookup this replaced
+    // measured an outer scope's plain table against a mint its
+    // binding never held — the mint_caps_shadow false refusal). The
+    // caps of dead bindings stay in the map, unreferenced: keys are
+    // unique per binding, so a stale entry is unreachable, not
+    // misapplied.
+    mint_caps: BTreeMap<BindingKey, i64>,
+    // Card 48: the current top-level statement's recorded binding
+    // resolutions (set by the analyzer's interleave before
+    // check_stmt; the maps cover the whole subtree, so the
+    // recursive check_block faces resolve nested statements too).
+    binds: BTreeMap<String, BindingKey>,
+    refs: BTreeMap<NodeId, BindingKey>,
     index_base: i64,
     instances: BTreeMap<InstanceId, InstanceInfo>,
     instance_next: u32,

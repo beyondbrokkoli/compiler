@@ -63,15 +63,31 @@ pub fn extract_guard(condition: &Expr) -> Option<(&str, &Expr)> {
 }
 
 pub fn guard_key_shape(key: &Expr, guard: &str, index_base: i64) -> Option<crate::shape::KeyShape> {
+    guard_key_shape_by(
+        key,
+        |e| matches!(e, Expr::Identifier { name, .. } if name == guard),
+        index_base,
+    )
+}
+
+// Card 48: the stencil with the guard face as a predicate — the lane
+// resolves the guard BINDING through the walk's recorded keys instead
+// of the name the key expression spells (a shadow's `i` in a key
+// expression no longer shapes the store). The name-based
+// `guard_key_shape` above is the walker's and the fallback's.
+pub fn guard_key_shape_by(
+    key: &Expr,
+    mut is_guard: impl FnMut(&Expr) -> bool,
+    index_base: i64,
+) -> Option<crate::shape::KeyShape> {
     use crate::shape::KeyShape;
     let literal = |e: &Expr| match e {
         Expr::Integer { value, .. } => Some(*value),
         _ => None,
     };
     let fold = |k: i64| k.checked_sub(index_base).map(KeyShape::GuardOffset);
-    let is_guard = |e: &Expr| matches!(e, Expr::Identifier { name, .. } if name == guard);
     match key {
-        Expr::Identifier { name, .. } if name == guard => Some(KeyShape::Guard),
+        Expr::Identifier { .. } if is_guard(key) => Some(KeyShape::Guard),
         Expr::BinaryOp {
             op: BinOp::Add,
             left,

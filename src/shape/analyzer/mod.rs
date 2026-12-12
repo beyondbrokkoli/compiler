@@ -9,7 +9,7 @@ use super::core::{
 };
 use super::facts;
 use super::facts::{FastStoreElig, KeyShape, PlanBase, ReservePlan, ShapeFacts};
-use super::helpers::{const_key_value, extract_guard, guard_key_shape};
+use super::helpers::{const_key_value, extract_guard, guard_key_shape, guard_key_shape_by};
 use super::ty::{
     AdoptKind, AdoptWitness, Ty, adopt_kind_rank, arith_ty, contains_any, decided, first_any_flip,
     join_ty, pinned_scalar, value_kind,
@@ -278,7 +278,7 @@ struct OwnershipState {
 // (`(depth, name, gen)`); this is its named birth (Card 48 widens
 // its use to the plans).
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
-pub(crate) struct BindingKey {
+pub struct BindingKey {
     pub depth: usize,
     pub name: Arc<str>,
     pub generation: u64,
@@ -313,6 +313,25 @@ struct HoldsState {
     // owns the moved value), which is why this is separate from
     // moved_severed.
     capture_severed: BTreeMap<String, BTreeSet<usize>>,
+    // Card 48: the walk's recorded binding resolutions. ref_keys maps
+    // every expression identifier the walk inferred to the BindingKey
+    // it resolved to at the reference (the same recorded-resolution
+    // move Card 47 made for NumExpr::Var); bind_keys maps each decl /
+    // assignment target (stmt id, name) to the binding its shape
+    // landed on. The lane's frames and the checker's mint_caps read
+    // these — no consumer re-derives scope identity, so there is one
+    // resolution authority (the walk) and every other pass speaks its
+    // answer. Records are pass-invariant (scopes are syntactic), so
+    // the fixpoint passes may also record; only the recorded pass's
+    // stmt_* scratch is read (by the interleaved checker).
+    ref_keys: BTreeMap<NodeId, BindingKey>,
+    bind_keys: BTreeMap<(NodeId, String), BindingKey>,
+    // The CURRENT statement's records, cleared per iteration of the
+    // recorded pass's interleave loop and handed to chk.check_stmt —
+    // the checker runs after the walk for the same statement, so the
+    // keys it needs are exactly these.
+    stmt_binds: BTreeMap<String, BindingKey>,
+    stmt_refs: BTreeMap<NodeId, BindingKey>,
 }
 
 struct ReadSideState {
@@ -369,8 +388,8 @@ struct LayoutFactsState {
     name_dense: BTreeMap<(String, usize), bool>,
     fast_stores: BTreeMap<NodeId, super::facts::FastStoreElig>,
     reserve_plans: BTreeMap<NodeId, super::facts::ReservePlan>,
-    seal_plans: BTreeMap<NodeId, BTreeMap<String, super::facts::SealPlan>>,
-    border_seals: BTreeMap<NodeId, BTreeMap<String, i64>>,
+    seal_plans: BTreeMap<NodeId, BTreeMap<BindingKey, super::facts::SealPlan>>,
+    border_seals: BTreeMap<NodeId, BTreeMap<BindingKey, i64>>,
     fill_proofs: BTreeMap<usize, super::facts::FillProof>,
     verdicts: Vec<LayoutVerdict>,
 }
@@ -671,6 +690,10 @@ pub fn analyze(ctx: &AnalysisContext<'_>, walk_pins: bool, surface: &Surface) ->
             nil_severed: BTreeMap::new(),
             moved_severed: BTreeMap::new(),
             capture_severed: BTreeMap::new(),
+            ref_keys: BTreeMap::new(),
+            bind_keys: BTreeMap::new(),
+            stmt_binds: BTreeMap::new(),
+            stmt_refs: BTreeMap::new(),
         },
         reads: ReadSideState {
             tbl_value_stores: BTreeSet::new(),
@@ -863,6 +886,13 @@ pub fn analyze(ctx: &AnalysisContext<'_>, walk_pins: bool, surface: &Surface) ->
                 );
             }
             chk.snapshot_pre(&a.walk, &a.holds.moved_severed);
+            // Card 48: the statement's recorded binding resolutions —
+            // cleared per iteration, filled by the walk's decl/assign
+            // arms and infer_expr's identifier arm, read by the
+            // checker's mint_caps faces. The walk of this statement
+            // completes before its check, so the records are whole.
+            a.holds.stmt_binds.clear();
+            a.holds.stmt_refs.clear();
             if let Err(err) = a.walk_stmt(rec, stmt) {
                 a.ledger
                     .diagnostics
@@ -873,6 +903,13 @@ pub fn analyze(ctx: &AnalysisContext<'_>, walk_pins: bool, surface: &Surface) ->
             }
             chk.snapshot_post(&a.walk, &a.holds.moved_severed);
             last_post = Some(a.walk.scopes.clone());
+            // Card 48: the statement's recorded binding resolutions —
+            // keyed by (stmt id, name) and expression id over the
+            // whole subtree, so the checker's recursive check_block
+            // faces resolve nested statements from the same maps.
+            let stmt_binds = a.holds.stmt_binds.clone();
+            let stmt_refs = a.holds.stmt_refs.clone();
+            chk.set_stmt_keys(stmt_binds, stmt_refs);
             if checker_ran && let Err(msg) = chk.check_stmt(&mut a.lattice.unknowns, stmt) {
                 a.ledger
                     .diagnostics
@@ -1198,7 +1235,7 @@ impl Recorded {
                 .pre_header
                 .iter()
                 .filter(|pb| pb.sites.iter().any(|s| mint_sites.contains(s)))
-                .map(|pb| pb.name.clone())
+                .map(|pb| pb.key.clone())
                 .collect();
         }
 

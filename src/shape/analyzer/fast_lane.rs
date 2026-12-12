@@ -3,12 +3,22 @@ use super::*;
 #[derive(Clone)]
 struct LaneFrame {
     loop_id: NodeId,
-    guard: String,
-    pre_header: BTreeSet<String>,
-    nested: BTreeSet<String>,
+    // Card 48: the guard's BINDING key (the plan carries it — the
+    // walk's loop-point resolution). Every guard comparison is a key
+    // comparison; the name inside the key is the fallback face for a
+    // reference the recorded maps cannot key.
+    guard_key: BindingKey,
+    // Card 48: the planned bases, keyed by binding. A decl mid-loop
+    // mints a NEW key (never one of these), so a scoped shadow of a
+    // claimed base's name no longer kills the claim — the shadow's
+    // stores resolve to their own key and route nowhere; the claim's
+    // seal reads its own binding by key at the exit. The old
+    // `shadowed` name-set this replaces was the by-name radius: any
+    // decl of the name killed the claim for the whole loop.
+    pre_header: BTreeMap<BindingKey, String>,
+    nested: BTreeMap<BindingKey, String>,
     guard_assigned: bool,
     guard_shadow: bool,
-    shadowed: BTreeSet<String>,
     // The guard's EXACT value at the loop's entry, from the scan's
     // ConstEnv — the only entry fact the lane trusts, and (Card 43)
     // exact on EVERY entry or None: the re-entry filter at the push
@@ -37,19 +47,18 @@ impl LaneFrame {
     }
 }
 
-type LaneSnapshot = Vec<(bool, bool, BTreeSet<String>)>;
+type LaneSnapshot = Vec<(bool, bool)>;
 
 fn snapshot(frames: &[LaneFrame]) -> LaneSnapshot {
     frames
         .iter()
-        .map(|f| (f.guard_assigned, f.guard_shadow, f.shadowed.clone()))
+        .map(|f| (f.guard_assigned, f.guard_shadow))
         .collect()
 }
 
 fn restore(frames: &mut [LaneFrame], saved: &LaneSnapshot) {
     for (f, s) in frames.iter_mut().zip(saved) {
         f.guard_shadow = s.1;
-        f.shadowed = s.2.clone();
     }
 }
 
@@ -162,14 +171,23 @@ impl ConstEnv {
     }
 }
 
-// Card 45: the plan's shapes as the scan reads them — the pre-header
-// and nested base names, plus each pre-header base's real allocation
-// sites (the claim's subject identity).
-type PlanSets = (
-    BTreeSet<String>,
-    BTreeSet<String>,
-    BTreeMap<String, BTreeSet<usize>>,
-);
+// Card 48: the plan's shapes as the scan reads them — each base's
+// BINDING key mapped to its claim name (the lane's internal claim
+// handle; the key's own name IS the claim name, both minted from the
+// walk's one loop-point resolution), plus each pre-header base's real
+// allocation sites (the claim's subject identity, Card 45) and the
+// guard's binding key. The key is the route: a store whose base
+// resolves to one of these keys claims the route; a shadow's store
+// resolves to its own key and never answers for the claim. A
+// reference the recorded maps cannot key routes by name or declines,
+// per face — the fallback is today's behavior or stricter, never
+// looser.
+struct PlanSets {
+    pre_header: BTreeMap<BindingKey, String>,
+    nested: BTreeMap<BindingKey, String>,
+    base_sites: BTreeMap<String, BTreeSet<usize>>,
+    guard: BindingKey,
+}
 
 // Card 45: a write-ledger subject — the table an event touched. A
 // site where the scan can name one; the binding's name otherwise (an
@@ -236,6 +254,10 @@ struct LaneSink<'a> {
     // write ledgers by the initializer's allocation site.
     sites: &'a BTreeMap<NodeId, usize>,
     row_values: &'a BTreeSet<NodeId>,
+    // Card 48: the walk's recorded resolutions — every expression
+    // identifier's binding key, every decl/assign target's key. The
+    // one authority for "which binding is this name HERE".
+    keys: KeyMaps<'a>,
     fast: BTreeMap<NodeId, FastStoreElig>,
     ctor: BTreeMap<NodeId, BTreeSet<NodeId>>,
     other_writes: BTreeSet<WriteSubject>,
@@ -245,7 +267,10 @@ struct LaneSink<'a> {
     row_stored: BTreeSet<WriteSubject>,
     loop_depth: u32,
     active_loops: Vec<NodeId>,
-    completed: Vec<(String, NodeId, BTreeSet<NodeId>)>,
+    // Card 48: (guard name, guard key, loop id, enclosing loops) —
+    // the late-assignment face matches by KEY where both sides carry
+    // one, by name only as the fallback.
+    completed: Vec<(String, BindingKey, NodeId, BTreeSet<NodeId>)>,
     late_assigned: BTreeSet<NodeId>,
     // Card 46: THE kill ledger — (loop, base) → the reasons recorded
     // against the claim, one insert per event face. Replaces
@@ -265,7 +290,9 @@ struct LaneSink<'a> {
     // Card 30: the border-seal plans, collected beside the FillProofs
     // — (loop, base) -> the claim's key offset k. Only proof-carrying
     // claims land here; the lowerer emits under --len=run alone.
-    border_seals: BTreeMap<NodeId, BTreeMap<String, i64>>,
+    // Card 48: keyed by the claim's binding key (the facts the
+    // lowerer reads all speak keys now).
+    border_seals: BTreeMap<NodeId, BTreeMap<BindingKey, i64>>,
     // Card 33: the mid-loop reads recorded while the claim's store was
     // still unscanned — the read precedes the store in the body, so
     // its honesty is decided against the claim's own key offset after
@@ -318,6 +345,12 @@ struct Claim {
     // an INCOHERENT claim retracts it (a collapse, a late guard
     // assignment, a wrong-guard store — the poisons below).
     offset_k: Option<i64>,
+    // Card 48: the claimed base's binding key — set when the claim
+    // mints (the route resolved the base's key). The facts the
+    // lowerer reads (seal_plans, border_seals) are keyed by it; the
+    // (loop, name) pair stays as this map's internal handle. A claim
+    // that never minted carries None and never reaches the facts.
+    base_key: Option<BindingKey>,
     kills: BTreeSet<Kill>,
     state: ClaimState,
 }
@@ -362,14 +395,24 @@ impl Analyzer {
             .map(|(&id, p)| {
                 (
                     id,
-                    (
-                        p.pre_header.iter().map(|pb| pb.name.clone()).collect(),
-                        p.nested.iter().cloned().collect(),
-                        p.pre_header
+                    PlanSets {
+                        pre_header: p
+                            .pre_header
                             .iter()
-                            .map(|pb| (pb.name.clone(), pb.sites.clone()))
+                            .map(|pb| (pb.key.clone(), pb.name().to_string()))
                             .collect(),
-                    ),
+                        nested: p
+                            .nested
+                            .iter()
+                            .map(|k| (k.clone(), k.name.to_string()))
+                            .collect(),
+                        base_sites: p
+                            .pre_header
+                            .iter()
+                            .map(|pb| (pb.name().to_string(), pb.sites.clone()))
+                            .collect(),
+                        guard: p.guard_key.clone(),
+                    },
                 )
             })
             .collect();
@@ -377,6 +420,10 @@ impl Analyzer {
             plans: &sets,
             sites: &self.lattice.sites,
             row_values: &self.own.row_value_stores,
+            keys: KeyMaps {
+                refs: &self.holds.ref_keys,
+                binds: &self.holds.bind_keys,
+            },
             fast: BTreeMap::new(),
             ctor: BTreeMap::new(),
             claims: BTreeMap::new(),
@@ -454,7 +501,7 @@ impl Analyzer {
             if let Some(sites) = sink
                 .plans
                 .get(loop_id)
-                .and_then(|(_, _, sites)| sites.get(base))
+                .and_then(|ps| ps.base_sites.get(base))
             {
                 for s in sites {
                     *claim_counts.entry(*s).or_default() += 1;
@@ -519,7 +566,7 @@ impl Analyzer {
             let claim_sites = sink
                 .plans
                 .get(loop_id)
-                .and_then(|(_, _, sites)| sites.get(base))
+                .and_then(|ps| ps.base_sites.get(base))
                 .cloned()
                 .unwrap_or_default();
             let sole_writer = !claim_sites.is_empty()
@@ -565,10 +612,14 @@ impl Analyzer {
                 // The border seal rides the proof: the claim's key
                 // offset is the seal's arithmetic (all minted stores
                 // share one shape, so one k speaks for the claim).
-                sink.border_seals
-                    .entry(*loop_id)
-                    .or_default()
-                    .insert(base.clone(), border_k);
+                // Card 48: keyed by the claim's binding key — the
+                // lowerer resolves the sealed table through it.
+                sink.border_seals.entry(*loop_id).or_default().insert(
+                    rec.base_key
+                        .clone()
+                        .expect("a proof-carrying claim minted — its base key is recorded"),
+                    border_k,
+                );
             }
         }
         self.layout.fill_proofs = sink.fill_proofs;
@@ -585,9 +636,9 @@ impl Analyzer {
         // nothing killed the claim (Card 46: the len seal tolerates
         // LenObserved and nothing else — every other reason on the
         // claim's own set, loop-scoped ones included, is fatal).
-        let mut seal_plans: BTreeMap<NodeId, BTreeMap<String, super::super::facts::SealPlan>> =
+        let mut seal_plans: BTreeMap<NodeId, BTreeMap<BindingKey, super::super::facts::SealPlan>> =
             BTreeMap::new();
-        for ((loop_id, base), rec) in &sink.claims {
+        for ((loop_id, _base), rec) in &sink.claims {
             if rec.poisoned() || rec.minted.is_empty() {
                 continue;
             }
@@ -629,10 +680,16 @@ impl Analyzer {
             let Some(&(_, k)) = rec.minted.first() else {
                 continue;
             };
+            // Card 48: keyed by the claim's binding key — the
+            // lowerer resolves the sealed table through it.
+            let seal_base_key = rec
+                .base_key
+                .clone()
+                .expect("a sealable claim minted — its base key is recorded");
             seal_plans
                 .entry(*loop_id)
                 .or_default()
-                .insert(base.clone(), super::super::facts::SealPlan { k, step });
+                .insert(seal_base_key, super::super::facts::SealPlan { k, step });
         }
         self.layout.seal_plans = seal_plans;
         self.layout.fast_stores = sink.fast;
@@ -645,7 +702,99 @@ enum Sighting {
     Collapse,
 }
 
+// Card 48: the walk's recorded resolutions, borrowed for one scan.
+// refs: expression identifier → the BindingKey it resolved to at the
+// reference; binds: (stmt id, decl/assign target) → the binding the
+// shape landed on. Recorded by infer_expr's identifier arm and the
+// walk's two target arms — one resolution authority, the walk's live
+// scope stack.
+struct KeyMaps<'a> {
+    refs: &'a BTreeMap<NodeId, BindingKey>,
+    binds: &'a BTreeMap<(NodeId, String), BindingKey>,
+}
+
 impl LaneSink<'_> {
+    // The recorded key of an expression-position identifier; None for
+    // non-identifiers and for references the walk never recorded (a
+    // desync the corpus must never show — the fallback faces decide).
+    fn ref_key(&self, e: &Expr) -> Option<BindingKey> {
+        if let Expr::Identifier { id, .. } = e {
+            self.keys.refs.get(id).cloned()
+        } else {
+            None
+        }
+    }
+
+    // The recorded key of a decl/assignment target.
+    fn target_key(&self, stmt_id: NodeId, name: &str) -> Option<BindingKey> {
+        self.keys.binds.get(&(stmt_id, name.to_string())).cloned()
+    }
+
+    // Which claim (its name) this base expression belongs to in this
+    // frame. Keyed where the record exists; the name radius where it
+    // does not (the pre-48 comparison). None means "keyed, and this
+    // binding claims nothing" — a shadow or a stranger never answers
+    // for the plan's base.
+    fn claimed_base(&self, e: &Expr, frame: &LaneFrame) -> Option<String> {
+        match self.ref_key(e) {
+            Some(k) => frame
+                .pre_header
+                .get(&k)
+                .or_else(|| frame.nested.get(&k))
+                .cloned(),
+            None => {
+                let name = get_base_identifier(e)?;
+                frame
+                    .pre_header
+                    .values()
+                    .chain(frame.nested.values())
+                    .find(|n| n.as_str() == name)
+                    .cloned()
+            }
+        }
+    }
+
+    // Which claim a decl/assignment TARGET rebinds — the BaseRebound
+    // face. A recorded decl mints a NEW key, never one of the plan's,
+    // so a scoped shadow decl claims nothing (the precision the name
+    // radius never had); the name fallback keeps the unrecorded face
+    // at today's behavior.
+    fn claimed_target(&self, stmt_id: NodeId, name: &str, frame: &LaneFrame) -> Option<String> {
+        match self.target_key(stmt_id, name) {
+            Some(k) => frame
+                .pre_header
+                .get(&k)
+                .or_else(|| frame.nested.get(&k))
+                .cloned(),
+            None => frame
+                .pre_header
+                .values()
+                .chain(frame.nested.values())
+                .find(|n| n.as_str() == name)
+                .cloned(),
+        }
+    }
+
+    // Is this identifier expression a reference to the frame's guard
+    // BINDING?
+    fn is_guard_ref(&self, e: &Expr, frame: &LaneFrame) -> bool {
+        match self.ref_key(e) {
+            Some(k) => k == frame.guard_key,
+            None => matches!(e, Expr::Identifier { name, .. }
+                if name.as_str() == frame.guard_key.name.as_ref()),
+        }
+    }
+
+    // Is this decl/assignment target the frame's guard BINDING? (A
+    // recorded decl never is — decls mint new keys; only the
+    // assignment face and the unrecorded fallback can match.)
+    fn is_guard_target(&self, stmt_id: NodeId, name: &str, frame: &LaneFrame) -> bool {
+        match self.target_key(stmt_id, name) {
+            Some(k) => k == frame.guard_key,
+            None => name == frame.guard_key.name.as_ref(),
+        }
+    }
+
     fn poison(&mut self, loop_id: NodeId, base: &str) {
         let rec = self.claims.entry((loop_id, base.to_string())).or_default();
         if rec.poisoned() {
@@ -709,16 +858,28 @@ impl LaneSink<'_> {
         Sighting::FallThrough
     }
 
-    fn note_late_assignment(&mut self, name: &str) {
+    // Card 48: the late-assignment face matches by KEY where both
+    // sides carry one — the assignment target's recorded binding vs
+    // the completed loop's guard binding. A shadow's assignment (its
+    // own key) no longer poisons a completed loop whose guard merely
+    // bears the same name; the name radius stays for an unrecorded
+    // target (the pre-48 comparison, never looser).
+    fn note_late_assignment(&mut self, name: &str, key: Option<&BindingKey>) {
         let victims: Vec<NodeId> = self
             .completed
             .iter()
-            .filter(|(guard, loop_id, enclosing)| {
-                guard == name
-                    && !self.late_assigned.contains(loop_id)
+            .filter(|(guard, gkey, loop_id, enclosing)| {
+                let hit = match key {
+                    // Card 48: a completed loop always carries its
+                    // guard's key (the plan minted it); only an
+                    // unrecorded TARGET falls back to the name.
+                    Some(tk) => gkey == tk,
+                    None => guard == name,
+                };
+                hit && !self.late_assigned.contains(loop_id)
                     && enclosing.iter().any(|e| self.active_loops.contains(e))
             })
-            .map(|(_, loop_id, _)| *loop_id)
+            .map(|(_, _, loop_id, _)| *loop_id)
             .collect();
         for loop_id in victims {
             self.late_assigned.insert(loop_id);
@@ -780,22 +941,32 @@ fn scan_stmt(
             // Card 29: a binding declared inside the loop body under a
             // claimed base's name replaces what the exit block would
             // resolve — the seal reads the base's register at the
-            // loop's exit, so the claim loses its seal.
+            // loop's exit, so the claim loses its seal. Card 48: the
+            // faces are KEYED — a recorded decl mints a NEW binding (a
+            // fresh key), so a scoped shadow of a claimed base's name
+            // claims nothing: its stores resolve to their own key and
+            // route nowhere, and the seal reads the claim's own
+            // binding by key at the exit. The name radius stays for a
+            // target the recorded maps cannot key (the pre-48
+            // comparison, never looser).
             for (idx, name) in names.iter().enumerate() {
                 for frame in frames.iter() {
-                    if frame.pre_header.contains(name) || frame.nested.contains(name) {
+                    if let Some(claim) = sink.claimed_target(stmt.id(), name, frame) {
                         // Card 46: ONE event, ONE reason — BaseRebound
                         // (both proofs forbid it; the exit seal would
                         // stamp the replacement's table).
                         sink.kills
-                            .entry((frame.loop_id, name.clone()))
+                            .entry((frame.loop_id, claim))
                             .or_default()
                             .insert(Kill::BaseRebound);
                     }
-                    if frame.guard == *name {
-                        // The guard's own name shadowed mid-loop: the
-                        // uniform-increment story is over (StepBroken,
-                        // loop-scoped).
+                    if sink.is_guard_target(stmt.id(), name, frame) {
+                        // The guard's own binding shadowed mid-loop:
+                        // the uniform-increment story is over
+                        // (StepBroken, loop-scoped). A recorded decl
+                        // never matches — decls mint new keys — so
+                        // this face lives only in the unrecorded
+                        // fallback now.
                         sink.loop_kills
                             .entry(frame.loop_id)
                             .or_default()
@@ -840,10 +1011,14 @@ fn scan_stmt(
                 }
                 env.declare(name, init, init_sites);
                 for frame in frames.iter_mut() {
-                    if frame.guard == *name {
+                    // Card 48: the guard-shadow face is keyed (and
+                    // lives only in the unrecorded fallback — a
+                    // recorded decl never mints the guard's key). The
+                    // `shadowed` name-set is gone: the key routing
+                    // subsumes it.
+                    if sink.is_guard_target(stmt.id(), name, frame) {
                         frame.guard_shadow = true;
                     }
-                    frame.shadowed.insert(name.clone());
                 }
             }
         }
@@ -879,7 +1054,12 @@ fn scan_stmt(
             // reassignment of a claimed base's name moves the table
             // the exit block would seal.
             for frame in frames.iter_mut() {
-                if frame.guard == *name {
+                // Card 48: keyed — an assignment targets the LIVE
+                // binding, so its recorded key IS the plan's key when
+                // it targets the claimed base; a shadow's assignment
+                // claims nothing and the guard's story ignores it. The
+                // name radius stays for an unrecorded target.
+                if sink.is_guard_target(stmt.id(), name, frame) {
                     frame.guard_assigned = true;
                     let canonical = match expr {
                         Expr::BinaryOp {
@@ -888,7 +1068,10 @@ fn scan_stmt(
                             right,
                             ..
                         } => {
-                            let left_guard = matches!(**left, Expr::Identifier { name: ref n, .. } if n == &frame.guard);
+                            // Card 48: the add's left face is the guard
+                            // BINDING — the recorded key answers, the
+                            // name is the fallback.
+                            let left_guard = sink.is_guard_ref(left, frame);
                             match (&**right, left_guard) {
                                 (Expr::Integer { value, .. }, true) if *value >= 1 => Some(*value),
                                 _ => None,
@@ -906,17 +1089,18 @@ fn scan_stmt(
                         }
                     }
                 }
-                if frame.pre_header.contains(name) || frame.nested.contains(name) {
+                if let Some(claim) = sink.claimed_target(stmt.id(), name, frame) {
                     // Card 46: ONE event, ONE reason — BaseRebound (the
                     // reassignment moves the table the exit block would
                     // seal; both proofs forbid it).
                     sink.kills
-                        .entry((frame.loop_id, name.clone()))
+                        .entry((frame.loop_id, claim))
                         .or_default()
                         .insert(Kill::BaseRebound);
                 }
             }
-            sink.note_late_assignment(name);
+            let target_key = sink.target_key(stmt.id(), name);
+            sink.note_late_assignment(name, target_key.as_ref());
         }
         Stmt::IndexAssign {
             obj, key, value, ..
@@ -970,14 +1154,19 @@ fn scan_stmt(
                     }
                 }
             }
-            if is_ctor && let Some(base) = get_base_identifier(obj) {
-                for frame in frames.iter().rev() {
-                    if frame.nested.contains(base) {
-                        sink.ctor
-                            .entry(frame.loop_id)
-                            .or_default()
-                            .insert(stmt.id());
-                        break;
+            if is_ctor {
+                // Card 48: the nested-base ctor face is keyed; an
+                // unrecorded base declines (no reserve — the
+                // conservative face).
+                if let Some(k) = sink.ref_key(obj) {
+                    for frame in frames.iter().rev() {
+                        if frame.nested.contains_key(&k) {
+                            sink.ctor
+                                .entry(frame.loop_id)
+                                .or_default()
+                                .insert(stmt.id());
+                            break;
+                        }
                     }
                 }
             }
@@ -996,9 +1185,22 @@ fn scan_stmt(
             let outer_pushed_at = sink.loop_starts.last().copied().unwrap_or(0);
             sink.loop_starts.push(env.tick);
             let mut pushed = false;
+            let mut guard_key: Option<BindingKey> = None;
             if let Some(guard) = plan_guard.as_deref()
-                && let Some((pre_header, nested, base_sites)) = sink.plans.get(&stmt.id())
+                && let Some(sets) = sink.plans.get(&stmt.id())
             {
+                // Card 48: the plan's guard key names the same binding
+                // the condition spells — both come from the walk's one
+                // recorded loop-point resolution. A mismatch is a
+                // structural desync, not a program error.
+                assert!(
+                    guard == sets.guard.name.as_ref(),
+                    "the lane's guard '{}' and the plan's guard key '{}' disagree — the \
+                     recorded loop and the plan desynced on the guard's binding identity",
+                    guard,
+                    sets.guard.name
+                );
+                guard_key = Some(sets.guard.clone());
                 // The entry fact is exact on EVERY entry or it is None.
                 // The guard's ConstEnv constant counts only if the
                 // literal decl that established it — its epoch; a copy
@@ -1019,17 +1221,16 @@ fn scan_stmt(
                     .map(|c| c.value);
                 frames.push(LaneFrame {
                     loop_id: stmt.id(),
-                    guard: guard.to_string(),
-                    pre_header: pre_header.clone(),
-                    nested: nested.clone(),
+                    guard_key: sets.guard.clone(),
+                    pre_header: sets.pre_header.clone(),
+                    nested: sets.nested.clone(),
                     guard_assigned: false,
                     guard_shadow: false,
-                    shadowed: BTreeSet::new(),
                     entry_const,
                     cond_base: cond + 1,
                     step: None,
                     step_broken: false,
-                    base_sites: base_sites.clone(),
+                    base_sites: sets.base_sites.clone(),
                 });
                 pushed = true;
             }
@@ -1066,6 +1267,7 @@ fn scan_stmt(
                 }
                 sink.completed.push((
                     plan_guard.expect("pushed implies a guard"),
+                    guard_key.expect("pushed implies the plan's guard key"),
                     stmt.id(),
                     enclosing,
                 ));
@@ -1201,8 +1403,25 @@ fn claim_store(
     };
     if matches!(obj, Expr::Identifier { .. }) {
         for frame in frames.iter().rev() {
-            if guard_key_shape(key, &frame.guard, sink.index_base).is_none() {
-                sink.poison(frame.loop_id, base);
+            // Card 48: the STENCIL stays the spelling face — a key
+            // expression that does not SPELL the guard's name at a
+            // guard shape poisons, exactly as pre-48; a
+            // shadow-spelled key (the guard's name resolving to a
+            // scoped shadow's binding) must NOT poison: the keyed
+            // mint stencil below declines that store's mint and the
+            // claim stays coherent (the bridge pin
+            // guard_shadow_scopes_to_its_block froze the
+            // non-poisoning; the len seal is a max, so the
+            // shadow-keyed checked store's honest len bump survives
+            // it, and the border face dies via other_writes). The
+            // claimed-base gate is keyed: a shadow's store writes
+            // another table and claims nothing; the name radius stays
+            // for an unrecorded reference.
+            let Some(claim) = sink.claimed_base(obj, frame) else {
+                continue;
+            };
+            if guard_key_shape(key, &frame.guard_key.name, sink.index_base).is_none() {
+                sink.poison(frame.loop_id, &claim);
             }
         }
     }
@@ -1213,7 +1432,12 @@ fn claim_store(
         if sink.late_assigned.contains(&frame.loop_id) {
             continue;
         }
-        let Some(shape) = guard_key_shape(key, &frame.guard, sink.index_base) else {
+        // Card 48: the stencil is keyed — the key expression's guard
+        // face must reference the guard BINDING (the recorded key); a
+        // shadow's `i` in the key expression no longer shapes the
+        // store. is_guard_ref falls back per-identifier to the name.
+        let Some(shape) = guard_key_shape_by(key, |e| sink.is_guard_ref(e, frame), sink.index_base)
+        else {
             continue;
         };
         let k_phys = match shape {
@@ -1263,10 +1487,16 @@ fn claim_store(
         // rides the checked lane, where the park rule keeps every
         // answer exact.
         let starts_at_zero = matches!(first, Some(c) if c.checked_add(k_phys) == Some(0));
-        let route_pre_header = matches!(obj, Expr::Identifier { .. })
-            && frame.pre_header.contains(base)
-            && !frame.shadowed.contains(base);
-        let route_nested = frame.nested.contains(base) && matches!(obj, Expr::Identifier { .. });
+        // Card 48: the routes are keyed — the store's base must
+        // resolve to the plan's binding. The old `shadowed` blocker is
+        // subsumed: a shadowed name resolves to its own key and no
+        // route answers it. An unrecorded base declines (no record,
+        // no mint — the conservative face).
+        let Some(base_key) = sink.ref_key(obj) else {
+            continue;
+        };
+        let route_pre_header = frame.pre_header.contains_key(&base_key);
+        let route_nested = frame.nested.contains_key(&base_key);
         if !route_pre_header && !route_nested {
             continue;
         }
@@ -1325,13 +1555,17 @@ fn claim_store(
                 stmt_id,
                 FastStoreElig {
                     loop_id: frame.loop_id,
-                    table: base.clone(),
+                    base: base_key.clone(),
                     key: shape,
                     row_reserve: false,
                 },
             );
             if let Some(rec) = sink.claims.get_mut(&(frame.loop_id, base.clone())) {
                 rec.minted.push((stmt_id, k_phys));
+                // Card 48: the minted claim carries its base's binding
+                // key — the seal and border facts the lowerer reads
+                // are keyed by it.
+                rec.base_key = Some(base_key.clone());
             }
             if row_kind {
                 for subject in row_subject(base) {
@@ -1340,7 +1574,7 @@ fn claim_store(
             }
             return;
         }
-        if frame.nested.contains(base) && matches!(obj, Expr::Identifier { .. }) {
+        if route_nested {
             // D3 Q4: the nested route's stores execute under the INNER
             // loop's control flow, whose executedness the lattice
             // cannot see — a skipped outer iteration's inner run would
@@ -1400,37 +1634,39 @@ fn scan_expr(expr: &Expr, sink: &mut LaneSink, frames: &[LaneFrame], cond: u32) 
             // needs k_r >= k_s, decided by the post-scan resolve
             // against the claim's own key offset. Every other read
             // observes the running extent — the kill stands.
-            if let Some(base) = get_base_identifier(obj) {
+            if get_base_identifier(obj).is_some() {
                 for frame in frames.iter() {
-                    if frame.pre_header.contains(base) || frame.nested.contains(base) {
-                        let key_k =
-                            guard_key_shape(key, &frame.guard, sink.index_base).map(|shape| {
-                                match shape {
-                                    KeyShape::Guard => -sink.index_base,
-                                    KeyShape::GuardOffset(k) => k,
-                                }
+                    // Card 48: the read-kill face is keyed — a base
+                    // that resolves to another binding claims nothing.
+                    let Some(claim) = sink.claimed_base(obj, frame) else {
+                        continue;
+                    };
+                    let key_k =
+                        guard_key_shape_by(key, |e| sink.is_guard_ref(e, frame), sink.index_base)
+                            .map(|shape| match shape {
+                                KeyShape::Guard => -sink.index_base,
+                                KeyShape::GuardOffset(k) => k,
                             });
-                        let spared = match key_k {
-                            Some(k_r) => match sink.claims.get(&(frame.loop_id, base.clone())) {
-                                Some(rec) if !rec.minted.is_empty() => {
-                                    rec.minted.first().is_some_and(|&(_, k_s)| k_r > k_s)
-                                }
-                                _ => {
-                                    sink.read_sights
-                                        .entry((frame.loop_id, base.clone()))
-                                        .or_default()
-                                        .push(k_r);
-                                    true
-                                }
-                            },
-                            None => false,
-                        };
-                        if !spared {
-                            sink.kills
-                                .entry((frame.loop_id, base.clone()))
-                                .or_default()
-                                .insert(Kill::ObservableRead);
-                        }
+                    let spared = match key_k {
+                        Some(k_r) => match sink.claims.get(&(frame.loop_id, claim.clone())) {
+                            Some(rec) if !rec.minted.is_empty() => {
+                                rec.minted.first().is_some_and(|&(_, k_s)| k_r > k_s)
+                            }
+                            _ => {
+                                sink.read_sights
+                                    .entry((frame.loop_id, claim.clone()))
+                                    .or_default()
+                                    .push(k_r);
+                                true
+                            }
+                        },
+                        None => false,
+                    };
+                    if !spared {
+                        sink.kills
+                            .entry((frame.loop_id, claim))
+                            .or_default()
+                            .insert(Kill::ObservableRead);
                     }
                 }
             }
@@ -1446,11 +1682,13 @@ fn scan_expr(expr: &Expr, sink: &mut LaneSink, frames: &[LaneFrame], cond: u32) 
             // laws are the lead's territory). Card 46: FieldRead is
             // the len seal's reason and the border proof's TOLERATED
             // one (a read observes len, never border).
-            if let Some(base) = get_base_identifier(obj) {
+            if get_base_identifier(obj).is_some() {
                 for frame in frames.iter() {
-                    if frame.pre_header.contains(base) || frame.nested.contains(base) {
+                    // Card 48: keyed — a shadow's field read claims
+                    // nothing.
+                    if let Some(claim) = sink.claimed_base(obj, frame) {
                         sink.kills
-                            .entry((frame.loop_id, base.clone()))
+                            .entry((frame.loop_id, claim))
                             .or_default()
                             .insert(Kill::FieldRead);
                     }
@@ -1459,11 +1697,10 @@ fn scan_expr(expr: &Expr, sink: &mut LaneSink, frames: &[LaneFrame], cond: u32) 
             scan_expr(obj, sink, frames, cond);
         }
         Expr::UnaryOp { op, expr, .. } => {
-            if matches!(op, UnOp::Len)
-                && let Some(base) = get_base_identifier(expr)
-            {
+            if matches!(op, UnOp::Len) && get_base_identifier(expr).is_some() {
                 for frame in frames.iter() {
-                    if frame.pre_header.contains(base) || frame.nested.contains(base) {
+                    // Card 48: keyed — a shadow's `#` claims nothing.
+                    if let Some(claim) = sink.claimed_base(expr, frame) {
                         // Card 46: ONE event, TWO faces — the `#` read
                         // observes the written extent (ObservableRead,
                         // which the len seal forbids) AND the running
@@ -1472,7 +1709,7 @@ fn scan_expr(expr: &Expr, sink: &mut LaneSink, frames: &[LaneFrame], cond: u32) 
                         // Card 30's law, the Stamp promotion dies with
                         // the proof and the checked lane walks the
                         // running count instead).
-                        let ks = sink.kills.entry((frame.loop_id, base.clone())).or_default();
+                        let ks = sink.kills.entry((frame.loop_id, claim)).or_default();
                         ks.insert(Kill::ObservableRead);
                         ks.insert(Kill::LenObserved);
                     }

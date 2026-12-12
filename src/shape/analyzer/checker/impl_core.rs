@@ -54,6 +54,8 @@ impl Checker {
             ffi_mints: BTreeMap::new(),
             cdef_registry: BTreeMap::new(),
             mint_caps: BTreeMap::new(),
+            binds: BTreeMap::new(),
+            refs: BTreeMap::new(),
             index_base,
             instance_next: 0,
             instances: BTreeMap::from([(

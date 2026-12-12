@@ -828,6 +828,53 @@ impl<'a> IrLowerer<'a> {
             .cloned()
     }
 
+    /// Card 48: a PLANNED binding's register — the walk's recorded
+    /// (depth, name, generation) names the binding; the live slot when
+    /// its generation still matches, otherwise the shadow archive. A
+    /// planned base is never resolved by a name lookup (the fallback
+    /// to read_var(name) exists nowhere): a plan speaks keys and the
+    /// key either resolves or the desync is loud. A captured cell's
+    /// VALUE loads on every read, exactly like read_var's own cell
+    /// face — the reserve and the seals want the table, never the
+    /// box (the A/B caught the box-addressed reserve on
+    /// interleave_captured_row_fill).
+    pub(super) fn read_var_key(&mut self, key: &crate::shape::BindingKey) -> Local {
+        let local = self
+            .capture_owner(&key.name, key.depth, key.generation)
+            .unwrap_or_else(|| {
+                panic!(
+                    "planned base '{}' generation {} resolves to no binding at \
+                 walk-scope {} (this scope stack holds {}) — the walk's \
+                 chain and this scope stack disagree on the binding's \
+                 identity: a structural desync, not a program error",
+                    key.name,
+                    key.generation,
+                    key.depth,
+                    self.scopes.len()
+                )
+            });
+        let reg = local.reg;
+        let cell = local.cell;
+        let ty = local.ty;
+        let layout = local.layout;
+        let binding_gen = local.binding_gen;
+        let cell_owns = local.cell_owns;
+        let mut local = Local {
+            reg,
+            cell: None,
+            cell_owns,
+            capture: None,
+            ty,
+            layout,
+            binding_gen,
+        };
+        if let Some(cell) = cell {
+            local.cell = Some(cell);
+            return self.load_cell_local(&local, cell);
+        }
+        local
+    }
+
     pub(super) fn read_var_at(&self, name: &str, depth: usize, binding_gen: u64) -> Local {
         self.capture_owner(name, depth, binding_gen)
             .unwrap_or_else(|| {

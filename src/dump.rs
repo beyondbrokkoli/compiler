@@ -772,7 +772,7 @@ pub fn render_shape(facts: &ShapeFacts, ast: &[Stmt]) -> String {
             emitf(format!(
                 "  store @line {} {} key {:?} row_reserve {} loop @line {}",
                 line_of(*stmt),
-                elig.table,
+                elig.base.name,
                 elig.key,
                 elig.row_reserve,
                 line_of(elig.loop_id),
@@ -783,23 +783,24 @@ pub fn render_shape(facts: &ShapeFacts, ast: &[Stmt]) -> String {
     if !facts.reserve_plans.is_empty() {
         emitf("reserve-plans:".into());
         for (loop_id, plan) in &facts.reserve_plans {
-            let names = |v: &[String]| {
-                if v.is_empty() {
-                    "—".to_string()
-                } else {
-                    v.join(" ")
-                }
-            };
             // Card 45: the pre-header carries plan bases; the rendered
             // line keeps the names only (the sites ride in the facts).
+            // Card 48: pre-sat and nested speak binding keys — the
+            // rendered line still keeps the names only (the key's own
+            // name IS the base name).
+            fn key_names<'a>(v: impl Iterator<Item = &'a crate::shape::BindingKey>) -> String {
+                let vs: Vec<&str> = v.map(|k| k.name.as_ref()).collect();
+                if vs.is_empty() {
+                    "—".to_string()
+                } else {
+                    vs.join(" ")
+                }
+            }
             let base_names = |v: &[crate::shape::PlanBase]| {
                 if v.is_empty() {
                     "—".to_string()
                 } else {
-                    v.iter()
-                        .map(|pb| pb.name.as_str())
-                        .collect::<Vec<_>>()
-                        .join(" ")
+                    v.iter().map(|pb| pb.name()).collect::<Vec<_>>().join(" ")
                 }
             };
             let ctors = plan
@@ -818,8 +819,8 @@ pub fn render_shape(facts: &ShapeFacts, ast: &[Stmt]) -> String {
                 "  loop @line {} pre [{}] pre-sat [{}] nested [{}] ctor-reserves [{}] key-offset {}",
                 line_of(*loop_id),
                 base_names(&plan.pre_header),
-                names(&plan.pre_satisfied),
-                names(&plan.nested),
+                key_names(plan.pre_satisfied.iter()),
+                key_names(plan.nested.iter()),
                 ctors,
                 opt(&plan.key_offset),
             ));
@@ -836,7 +837,7 @@ pub fn render_shape(facts: &ShapeFacts, ast: &[Stmt]) -> String {
                 emitf(format!(
                     "  loop @line {} base {} k {} step {}",
                     line_of(*loop_id),
-                    base,
+                    base.name,
                     sp.k,
                     sp.step,
                 ));
@@ -850,7 +851,7 @@ pub fn render_shape(facts: &ShapeFacts, ast: &[Stmt]) -> String {
                 emitf(format!(
                     "  loop @line {} base {} k {}",
                     line_of(*loop_id),
-                    base,
+                    base.name,
                     k,
                 ));
             }

@@ -1,11 +1,13 @@
+use super::super::BindingKey;
 use super::super::constraints::UnknownStore;
 use super::Checker;
 use super::type_helpers::type_name;
-use crate::ast::Expr;
+use crate::ast::{Expr, NodeId};
 use crate::diag::Diagnostic;
 use crate::shape::facts::{FfiVerb, InstanceId, KeyLane};
 use crate::shape::helpers::const_key_value;
 use crate::shape::ty::Ty;
+use std::collections::BTreeMap;
 
 impl Checker {
     pub(super) fn shadow_pair(&mut self) -> &mut crate::shape::facts::InstanceInfo {
@@ -74,6 +76,21 @@ impl Checker {
         self.ffi_verbs.insert(call.id(), verb);
     }
 
+    // Card 48: the analyzer's interleave hands the checker the
+    // statement's recorded binding resolutions before check_stmt —
+    // keyed by (stmt id, name) and expression id over the whole
+    // subtree, so the recursive check_block faces resolve nested
+    // statements from the same maps. The walk of the statement
+    // completes before its check, so the records are whole.
+    pub(crate) fn set_stmt_keys(
+        &mut self,
+        binds: BTreeMap<String, BindingKey>,
+        refs: BTreeMap<NodeId, BindingKey>,
+    ) {
+        self.binds = binds;
+        self.refs = refs;
+    }
+
     pub(super) fn track_mint_binding(&mut self, name: &str, expr: &Expr) {
         let is_table = matches!(expr, Expr::TableCtor { .. })
             || matches!(self.ffi_verbs.get(&expr.id()), Some(FfiVerb::New { .. }));
@@ -84,17 +101,34 @@ impl Checker {
             && let Some(mint) = self.ffi_mints.get_mut(&expr.id())
         {
             mint.name = name.to_string();
-            self.mint_caps.insert(name.to_string(), mint.capacity);
-        } else {
-            self.mint_caps.remove(name);
+            // Card 48: the cap lands on the DECLARED binding's key.
+            // An unrecorded target (a desync the corpus must never
+            // show) installs no wall — the sound direction is fewer
+            // refusals.
+            if let Some(key) = self.binds.get(name) {
+                self.mint_caps.insert(key.clone(), mint.capacity);
+            }
+        } else if let Some(key) = self.binds.get(name) {
+            self.mint_caps.remove(key);
         }
     }
 
     pub(super) fn check_mint_bounds(&self, obj: &Expr, key: &Expr) -> Result<(), Diagnostic> {
-        let Expr::Identifier { name, .. } = obj else {
+        let Expr::Identifier { name, id, .. } = obj else {
             return Ok(());
         };
-        let Some(&cap) = self.mint_caps.get(name) else {
+        // Card 48: the wall answers for the READING binding — the
+        // walk's recorded key for this very reference. A same-named
+        // binding in another scope is a different key and never
+        // answers (the by-name lookup this replaced measured an
+        // outer scope's plain table against an inner scope's mint —
+        // the mint_caps_shadow false refusal). An unrecorded
+        // reference skips the wall: the sound direction is fewer
+        // refusals.
+        let Some(cap_key) = self.refs.get(id) else {
+            return Ok(());
+        };
+        let Some(&cap) = self.mint_caps.get(cap_key) else {
             return Ok(());
         };
         if let Some(phys) = const_key_value(key, self.index_base)

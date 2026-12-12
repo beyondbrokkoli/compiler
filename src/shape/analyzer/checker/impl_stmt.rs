@@ -88,7 +88,12 @@ impl Checker {
                         )));
                     }
                     self.hold_entry(name, expected);
-                    self.mint_caps.remove(name);
+                    // Card 48: keyed — the cap dies with the binding
+                    // that held it (its recorded key), never with a
+                    // same-named stranger.
+                    if let Some(key) = self.binds.get(name) {
+                        self.mint_caps.remove(key);
+                    }
                     return Ok(());
                 }
                 let actual = self.check_expr(lat, expr)?;

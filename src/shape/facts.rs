@@ -2,6 +2,7 @@ use super::core::LayoutVerdict;
 use crate::ast::{Expr, NodeId, Stmt};
 use crate::diag::Diagnostic;
 use crate::shape::Ty;
+use crate::shape::analyzer::BindingKey;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, PartialEq, Debug)]
@@ -87,7 +88,9 @@ pub struct FillProof {
 #[derive(Clone, Debug)]
 pub struct FastStoreElig {
     pub loop_id: NodeId,
-    pub table: String,
+    // Card 48: the claimed base's binding key — the seal lookup and
+    // the store's register read go through the key, never the name.
+    pub base: BindingKey,
     pub key: KeyShape,
     pub row_reserve: bool,
 }
@@ -112,22 +115,35 @@ pub struct SealPlan {
 
 // Card 45: a plan base speaks its allocation sites. The reserve and
 // the claim are properties of the TABLE, and the table's identity is
-// its site (the lattice's own key) — the name is only how the
-// lowerer's read_var reaches the register (Card 48 replaces that with
-// a binding key). sites holds the base's real lattice sites (root and
-// ghost sentinels excluded — Card 44's no-local-no-claim law already
-// dropped bases with none).
+// its site (the lattice's own key). Card 48: the base speaks its
+// BINDING key — the (depth, name, generation) tuple the walk's scope
+// stack minted at the loop point — and the lowerer resolves the
+// register through it (`read_var_key`), never through a name lookup.
+// sites holds the base's real lattice sites (root and ghost sentinels
+// excluded — Card 44's no-local-no-claim law already dropped bases
+// with none).
 #[derive(Clone, Debug)]
 pub struct PlanBase {
-    pub name: String,
+    pub key: BindingKey,
     pub sites: BTreeSet<usize>,
+}
+
+impl PlanBase {
+    pub fn name(&self) -> &str {
+        &self.key.name
+    }
 }
 
 #[derive(Clone, Debug)]
 pub struct ReservePlan {
     pub pre_header: Vec<PlanBase>,
-    pub pre_satisfied: Vec<String>,
-    pub nested: Vec<String>,
+    // Card 48: keyed by the base's binding key (site-derived —
+    // Card 45's law), never by name.
+    pub pre_satisfied: BTreeSet<BindingKey>,
+    pub nested: Vec<BindingKey>,
+    // The guard's own binding key at the loop point (Card 47's
+    // recorded resolution, carried for the lowerer's header read).
+    pub guard_key: BindingKey,
     pub ctor_reserves: BTreeSet<NodeId>,
     pub key_offset: Option<i64>,
 }
@@ -290,14 +306,20 @@ pub struct ShapeFacts {
     // stands: no rekeying today).
     pub fast_stores: BTreeMap<NodeId, FastStoreElig>,
     pub reserve_plans: BTreeMap<NodeId, ReservePlan>,
-    pub seal_plans: BTreeMap<NodeId, BTreeMap<String, SealPlan>>,
+    // Card 48: the inner map is keyed by the claim's BINDING key —
+    // the lowerer resolves the sealed table through it (`read_var_key`),
+    // never through a name lookup (within one loop the move law kept
+    // name and table 1:1; the key is what makes that law structural
+    // instead of assumed).
+    pub seal_plans: BTreeMap<NodeId, BTreeMap<BindingKey, SealPlan>>,
     // Card 30: the border seals — the same exit-seal machinery aimed
     // at the header's border field, for the FillProof claims (the
     // contiguous-prefix proofs) under --len=run. Value: the claim's
     // store key offset k (the guard's physical offset); the mint's
     // contiguity law pins the guard step to 1, so the law's final
-    // border value is guard_final + k - (base-0 ? 1 : 0).
-    pub border_seals: BTreeMap<NodeId, BTreeMap<String, i64>>,
+    // border value is guard_final + k - (base-0 ? 1 : 0). Card 48:
+    // keyed by the claim's binding key, like seal_plans.
+    pub border_seals: BTreeMap<NodeId, BTreeMap<BindingKey, i64>>,
     // Card 45: keyed by ALLOCATION SITE — two tables are the same
     // table exactly when their sites are equal, so a proof minted for
     // one table can never answer a lookup for another (the by-name

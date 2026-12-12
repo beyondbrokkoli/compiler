@@ -349,6 +349,31 @@ impl Analyzer {
                 }
 
                 let depth = self.walk.scopes.len() - 1;
+                // Card 48: the decl's binding key, recorded for every
+                // declared name (expr-bearing and bare) — the slot is
+                // post-pre-bind, so the key is the NEW binding's. The
+                // checker's mint_caps reads it (a shadow's cap is the
+                // shadow's key, never the displaced binding's); the
+                // lane's frames route the rebind kills by it.
+                for name in names {
+                    if let Some(generation) = self
+                        .walk
+                        .scopes
+                        .last()
+                        .and_then(|s| s.get(name))
+                        .map(|b| b.binding_gen)
+                    {
+                        let key = BindingKey {
+                            depth,
+                            name: name.as_str().into(),
+                            generation,
+                        };
+                        self.holds
+                            .bind_keys
+                            .insert((stmt.id(), name.clone()), key.clone());
+                        self.holds.stmt_binds.insert(name.clone(), key);
+                    }
+                }
                 let mut written: BTreeMap<String, TableShape> = BTreeMap::new();
                 for (idx, (name, set)) in names.iter().zip(sets).enumerate() {
                     let old = written
@@ -407,6 +432,14 @@ impl Analyzer {
                         generation,
                     },
                 );
+                // Card 48: record the rebind's target binding — the
+                // checker's mint_caps reads it (the assignment face's
+                // cap removal), the lane's frames route the BaseRebound
+                // kill by it. Same resolution authority, one record.
+                self.holds
+                    .bind_keys
+                    .insert((stmt.id(), name.clone()), key.clone());
+                self.holds.stmt_binds.insert(name.clone(), key.clone());
                 let entry = self.holds.num_assigns.entry(key).or_default();
                 let shape = num_of_keyed(expr, &self.walk.scopes);
                 if !entry.contains(&shape) {

@@ -525,14 +525,14 @@ impl<'a> IrLowerer<'a> {
                 // law).
                 let mut guard_entry_reg: Option<Reg<Int>> = None;
                 let mut header_entry = pre_header;
-                if let (Some((guard, plan)), Some(bound_expr)) = (&plan, conv_bound) {
+                if let (Some((_guard, plan)), Some(bound_expr)) = (&plan, conv_bound) {
                     let saved_scopes = self.scopes.clone();
                     let TypedReg { reg: b_any, .. } = self.lower_expr(bound_expr, None)?;
                     self.scopes = saved_scopes;
                     let b_reg = int_of(b_any)?;
                     conv_bound_reg = Some(b_reg);
                     reserve_bound_reg = Some(b_reg);
-                    guard_entry_reg = Some(int_of(self.read_var(guard)?.reg)?);
+                    guard_entry_reg = Some(int_of(self.read_var_key(&plan.guard_key).reg)?);
                     if let Some(w) = w_reg {
                         // Card 42b: the wrapped fill's gate. The reserve
                         // bound is the latch (lim + 1) — at lim == MAX it
@@ -555,10 +555,13 @@ impl<'a> IrLowerer<'a> {
                         });
                         self.current_block = fatal_block;
                         for base in &plan.pre_header {
-                            if plan.pre_satisfied.contains(&base.name) {
+                            if plan.pre_satisfied.contains(&base.key) {
                                 continue;
                             }
-                            let t_reg = ptr_of(self.read_var(&base.name)?.reg)?;
+                            // Card 48: the plan speaks keys — the
+                            // register resolves through the binding
+                            // key, never a name lookup.
+                            let t_reg = ptr_of(self.read_var_key(&base.key).reg)?;
                             let big = self.next_reg();
                             self.emit(bridges::load_int(Reg::new(big), i64::MAX));
                             let big_off = self.next_reg();
@@ -579,10 +582,13 @@ impl<'a> IrLowerer<'a> {
                         reserve_offset_reg = Some(Reg::new(k_reg));
                     }
                     for base in &plan.pre_header {
-                        if plan.pre_satisfied.contains(&base.name) {
+                        if plan.pre_satisfied.contains(&base.key) {
                             continue;
                         }
-                        let t_reg = ptr_of(self.read_var(&base.name)?.reg)?;
+                        // Card 48: the plan speaks keys — the
+                        // register resolves through the binding
+                        // key, never a name lookup.
+                        let t_reg = ptr_of(self.read_var_key(&base.key).reg)?;
                         self.emit_table_reserve(t_reg, b_reg, reserve_offset_reg);
                     }
                     self.emit_cond_temp_frees(stmt);
@@ -615,8 +621,10 @@ impl<'a> IrLowerer<'a> {
                     phis.push((var, phi_reg, pre_loop_local.layout));
                 }
 
-                let cond_reg = if let (Some((guard, _)), Some(b_reg)) = (&plan, conv_bound_reg) {
-                    let g_reg = int_of(self.read_var(guard)?.reg)?;
+                let cond_reg = if let (Some((_, plan)), Some(b_reg)) = (&plan, conv_bound_reg) {
+                    // Card 48: the guard resolves through the plan's
+                    // binding key.
+                    let g_reg = int_of(self.read_var_key(&plan.guard_key).reg)?;
                     let c_reg = self.next_reg();
                     self.cmp3(bridges::less, c_reg, g_reg, b_reg);
                     Reg::new(c_reg)
@@ -650,8 +658,9 @@ impl<'a> IrLowerer<'a> {
                          the plan's presence implies the condition's right \
                          operand was lowered",
                     );
-                    for name in &plan.nested {
-                        let local = self.read_var(name)?;
+                    for key in &plan.nested {
+                        // Card 48: nested bases speak keys too.
+                        let local = self.read_var_key(key);
                         self.emit_table_reserve(ptr_of(local.reg)?, bound, reserve_offset_reg);
                     }
                     self.reserves.push(ActiveReserve {
@@ -904,13 +913,16 @@ impl<'a> IrLowerer<'a> {
                 // wrote. The bound+offset arithmetic already ran under
                 // the pre-header reserve, which fatals on overflow, so
                 // the extent add cannot wrap here.
-                if let (Some((guard, _)), Some(b_reg), Some(entry_reg)) =
+                if let (Some((_, plan)), Some(b_reg), Some(entry_reg)) =
                     (&plan, conv_bound_reg, guard_entry_reg)
                     && let Some(seals) = self.shape.seal_plans.get(&stmt.id())
                 {
-                    let final_reg = int_of(self.read_var(guard)?.reg)?;
+                    // Card 48: the seals speak keys — the guard's
+                    // final value and each sealed table resolve
+                    // through binding keys, never name lookups.
+                    let final_reg = int_of(self.read_var_key(&plan.guard_key).reg)?;
                     for (base, sp) in seals {
-                        let t_reg = ptr_of(self.read_var(base)?.reg)?;
+                        let t_reg = ptr_of(self.read_var_key(base).reg)?;
                         let ext_reg = match sp.k + 1 - sp.step {
                             // The zero-skip idiom (the reserve's own
                             // key_offset.filter): step-1 base-0 fills
@@ -957,12 +969,13 @@ impl<'a> IrLowerer<'a> {
                 // cannot wrap.
                 if self.surface.len_mode() == LenMode::Run
                     && let Some(borders) = self.shape.border_seals.get(&stmt.id())
-                    && let (Some((guard, _)), Some(b_reg), Some(entry_reg)) =
+                    && let (Some((_, plan)), Some(b_reg), Some(entry_reg)) =
                         (&plan, conv_bound_reg, guard_entry_reg)
                 {
-                    let final_reg = int_of(self.read_var(guard)?.reg)?;
+                    // Card 48: keyed, like the len seal.
+                    let final_reg = int_of(self.read_var_key(&plan.guard_key).reg)?;
                     for (base, k) in borders {
-                        let t_reg = ptr_of(self.read_var(base)?.reg)?;
+                        let t_reg = ptr_of(self.read_var_key(base).reg)?;
                         let off = *k
                             + if self.surface.index_base() == 0 {
                                 -1

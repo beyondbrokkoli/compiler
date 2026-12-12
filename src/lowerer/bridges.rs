@@ -435,11 +435,14 @@ pub(super) fn choose_store_lane(facts: &ShapeFacts, stmt: NodeId, target: LenPol
                     // Card 29: the seal rides the (loop, base) claim —
                     // the row_reserve route keeps its in-arm
                     // maintenance (its rows are born per iteration).
+                    // Card 48: the seal lookup is keyed — the store's
+                    // claim speaks its binding key, the seals are keyed
+                    // by the same. No name hop remains.
                     let sealed = !elig.row_reserve
                         && facts
                             .seal_plans
                             .get(&elig.loop_id)
-                            .is_some_and(|seals| seals.contains_key(&elig.table));
+                            .is_some_and(|seals| seals.contains_key(&elig.base));
                     StoreLane::Fast(FastProof::ReserveEnvelope {
                         loop_id: elig.loop_id,
                         row_reserve: elig.row_reserve,

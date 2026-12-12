@@ -893,9 +893,19 @@ impl Analyzer {
                 let base = self.infer_expr(rec, obj)?;
                 self.infer_cell_read(rec, expr, obj, base, Some((key.as_ref(), &kt)), None)
             }
-            Expr::Identifier { name, .. } => {
+            Expr::Identifier { name, id, .. } => {
                 let (depth, bind) = self.resolve(name)?;
                 let _ = depth;
+                // Card 48: the walk's own resolution, recorded — the
+                // lane's frames and the checker's mint_caps read this
+                // instead of re-deriving scope identity. The record is
+                // the walk's answer at this very reference, so a
+                // shadow's store never answers for the binding it
+                // displaced.
+                if let Some(key) = self.binding_key(name) {
+                    self.holds.ref_keys.insert(*id, key.clone());
+                    self.holds.stmt_refs.insert(*id, key);
+                }
                 if matches!(bind.ty, Conflict) {
                     crate::alm_dbgln!(
                         "[ident] '{name}' resolves to Conflict aliases={:?}",
@@ -1504,6 +1514,26 @@ impl Analyzer {
         Ok(())
     }
 
+    // Card 48: the walk's own resolution of a name against the LIVE
+    // scope stack — the BindingKey the lowerer's archive would name
+    // for the same binding. One authority: the lane's frames and the
+    // checker's mint_caps read this answer (the recorded ref_keys /
+    // bind_keys) instead of re-deriving scope identity.
+    fn binding_key(&self, name: &str) -> Option<BindingKey> {
+        self.walk
+            .scopes
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(depth, s)| {
+                s.get(name).map(|b| BindingKey {
+                    depth,
+                    name: name.into(),
+                    generation: b.binding_gen,
+                })
+            })
+    }
+
     // Card 47: called ONLY from the post-convergence re-derivation —
     // the recorded pass records the candidate loops
     // (`holds.fill_loops`) and this re-runs the full gate set on the
@@ -1622,8 +1652,17 @@ impl Analyzer {
         // the same resolution the Dense flip reads, carried beside the
         // name so every table-subject ledger downstream (the claims,
         // the proofs, the sole-writer count) can key by site.
+        // Card 48: beside the sites, the base's BINDING key — the
+        // loop-point scope stack's own resolution (`view`), the same
+        // authority that named the guard's key. A base the view cannot
+        // resolve is not visible at the loop point and dies at the
+        // visibility filters below.
         let mut base_sites: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+        let mut base_keys: BTreeMap<String, BindingKey> = BTreeMap::new();
         for table_name in dense_bases {
+            if let Some(key) = view.get(&table_name) {
+                base_keys.insert(table_name.clone(), key.clone());
+            }
             let site_ids: BTreeSet<usize> = loop_scopes
                 .iter()
                 .rev()
@@ -1662,7 +1701,8 @@ impl Analyzer {
         }
 
         let depth = loop_scopes.len();
-        let visible = |name: &str| loop_scopes.iter().any(|s| s.contains_key(name));
+        // Card 48: the visibility filter is the loop-point view
+        // lookup itself (`base_keys`) — the same stack, keyed.
         let dense_here = |name: &str| {
             self.layout
                 .name_dense
@@ -1691,30 +1731,51 @@ impl Analyzer {
         };
         let pre_header: Vec<PlanBase> = fills
             .iter()
-            .filter(|n| visible(n) && dense_here(n))
-            .map(|n| PlanBase {
-                name: n.clone(),
-                sites: base_sites.get(n).cloned().unwrap_or_default(),
+            .filter_map(|n| {
+                // Card 48: the visibility filter IS the view lookup —
+                // a base with no loop-point key is not visible at the
+                // loop point (the old `visible(n)` predicate asked the
+                // same stack by name).
+                let key = base_keys.get(n)?;
+                if !dense_here(n) {
+                    return None;
+                }
+                Some(PlanBase {
+                    key: key.clone(),
+                    sites: base_sites.get(n).cloned().unwrap_or_default(),
+                })
             })
             .collect();
-        let mut nested: Vec<String> = pre_header
+        let mut nested: Vec<BindingKey> = pre_header
             .iter()
-            .filter(|pb| tbl_of_tbl(&pb.name))
-            .map(|pb| pb.name.clone())
+            .filter(|pb| tbl_of_tbl(&pb.key.name))
+            .map(|pb| pb.key.clone())
             .collect();
         nested.extend(
             nested_fills
                 .iter()
-                .filter(|n| visible(n) && tbl_of_tbl(n) && has_real_site(n))
-                .cloned(),
+                .filter_map(|n| {
+                    // Card 44: the nested route answers to the same
+                    // law — a param base never enters the plan through
+                    // it either (the real-site filter here is
+                    // `has_real_site`, the same predicate Card 45's
+                    // base_sites loop applied to pre_header bases).
+                    let key = base_keys.get(n)?;
+                    if !tbl_of_tbl(&key.name) || !has_real_site(n) {
+                        return None;
+                    }
+                    Some(key.clone())
+                })
+                .collect::<Vec<_>>(),
         );
         if !pre_header.is_empty() || !nested_fills.is_empty() {
             self.layout.reserve_plans.insert(
                 while_stmt,
                 ReservePlan {
                     pre_header,
-                    pre_satisfied: Vec::new(),
+                    pre_satisfied: BTreeSet::new(),
                     nested,
+                    guard_key: guard_key.clone(),
                     ctor_reserves: BTreeSet::new(),
                     key_offset: None,
                 },
