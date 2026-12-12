@@ -10,9 +10,11 @@ struct LaneFrame {
     guard_shadow: bool,
     shadowed: BTreeSet<String>,
     // The guard's EXACT value at the loop's entry, from the scan's
-    // ConstEnv — the only entry fact the lane trusts. See
-    // LaneClaims::entry for why the walker's shape-derived bound is
-    // not one.
+    // ConstEnv — the only entry fact the lane trusts, and (Card 43)
+    // exact on EVERY entry or None: the re-entry filter at the push
+    // drops a constant whose establishing decl does not re-execute
+    // inside every enclosing loop. See LaneClaims::entry for why the
+    // walker's shape-derived bound is not one.
     entry_const: Option<i64>,
     // Card 29: the seal's shape facts, gathered during the same scan
     // that mints the stores. cond_base is the conditional-depth the
@@ -47,10 +49,27 @@ fn restore(frames: &mut [LaneFrame], saved: &LaneSnapshot) {
     }
 }
 
+// The provenance-carrying constant. `epoch` is the scan tick of the
+// literal decl that established the value — the fact the re-entry law
+// (Card 43) reads: a constant is an entry fact at a loop only if that
+// decl re-executes inside every enclosing loop, i.e. its epoch
+// postdates the innermost enclosing loop's start. A copy carries its
+// source's whole EntryConst, so the law judges the copy by the decl
+// that established its source.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct EntryConst {
+    value: i64,
+    epoch: u64,
+}
+
 #[derive(Clone)]
 struct ConstEnv {
-    bindings: BTreeMap<String, Option<i64>>,
-    shadows: Vec<BTreeMap<String, Option<Option<i64>>>>,
+    bindings: BTreeMap<String, Option<EntryConst>>,
+    shadows: Vec<BTreeMap<String, Option<Option<EntryConst>>>>,
+    // The scan's literal-decl clock: `fresh_epoch` increments it and
+    // the minted epoch names the decl's scan position relative to the
+    // enclosing loops' start ticks (the sink's loop_starts).
+    tick: u64,
 }
 
 impl ConstEnv {
@@ -58,14 +77,26 @@ impl ConstEnv {
         ConstEnv {
             bindings: BTreeMap::new(),
             shadows: vec![BTreeMap::new()],
+            tick: 0,
         }
     }
 
-    fn get(&self, name: &str) -> Option<i64> {
+    fn get(&self, name: &str) -> Option<EntryConst> {
         self.bindings.get(name).copied().flatten()
     }
 
-    fn declare(&mut self, name: &str, init: Option<i64>) {
+    // A literal decl mints a fresh epoch. Plain assignments never do —
+    // they invalidate unconditionally (the conservative law Card 35
+    // landed), and a copy re-uses the source's epoch wholesale.
+    fn fresh_epoch(&mut self, value: i64) -> EntryConst {
+        self.tick += 1;
+        EntryConst {
+            value,
+            epoch: self.tick,
+        }
+    }
+
+    fn declare(&mut self, name: &str, init: Option<EntryConst>) {
         let prev = self.bindings.get(name).copied();
         self.shadows
             .last_mut()
@@ -153,6 +184,13 @@ struct LaneSink<'a> {
     // the scan (the store key is unknown at read-scan time). The
     // after-store reads spare or kill inline.
     read_sights: BTreeMap<(NodeId, String), Vec<i64>>,
+    // Card 43: the ConstEnv tick at which each enclosing loop started,
+    // ALL loops (planned or not — a frame only pushes for a planned
+    // loop, but an unplanned enclosing loop re-executes the body
+    // exactly like a planned one, so the re-entry law must consult
+    // every one). P1's own outer loop is unplanned; a frames-only
+    // stack would have kept its inner claim's bogus first-entry fact.
+    loop_starts: Vec<u64>,
 }
 
 #[derive(Default)]
@@ -171,8 +209,12 @@ struct LaneClaims {
     // past the nonneg gate — the arm writing below the span). The
     // ConstEnv is exact by construction: literal decls and copies,
     // invalidated by every plain assignment, every block restore and
-    // every if-merge disagreement. A claim whose entry fact is None
-    // never mints and never seals — the checked lane keeps it exact.
+    // every if-merge disagreement. Exact by re-entry too (Card 43):
+    // the frame's push keeps a constant only when its establishing
+    // decl re-executes inside every enclosing loop, so the fact is
+    // exact on every entry or it is None. A claim whose entry fact is
+    // None never mints and never seals — the checked lane keeps it
+    // exact.
     entry: Option<i64>,
     // The claim's key-offset fact — the max k_phys this claim's stores
     // carried while their shapes stayed coherent. It feeds the reserve
@@ -225,6 +267,7 @@ impl Analyzer {
             border_kills: BTreeSet::new(),
             border_seals: BTreeMap::new(),
             read_sights: BTreeMap::new(),
+            loop_starts: Vec::new(),
         };
         scan_stmts(stmts, &mut Vec::new(), &mut ConstEnv::new(), &mut sink, 0);
         // Card 33: the before-store reads resolve here. A read
@@ -581,13 +624,16 @@ fn scan_stmt(
                     }
                 }
                 let init = match exprs.get(idx) {
-                    Some(Expr::Integer { value, .. }) => Some(*value),
-                    // A pure variable copy copies the VALUE: the
-                    // copy's constant is the source's constant, and
-                    // the source's later movements are its own — the
+                    Some(Expr::Integer { value, .. }) => Some(env.fresh_epoch(*value)),
+                    // A pure variable copy copies the VALUE — and the
+                    // provenance: the copy's EntryConst is the source's
+                    // whole (value + epoch), so the re-entry law judges
+                    // the copy by the decl that established its source.
+                    // The source's later movements are its own — the
                     // copy already happened. `local i = j` keeps the
                     // entry fact exact where the copy spelling would
-                    // otherwise force the fill to the checked lane.
+                    // otherwise force the fill to the checked lane, and
+                    // `local k = j` under a moving j loses it (Card 43).
                     Some(Expr::Identifier { name: src, .. }) => env.get(src),
                     _ => None,
                 };
@@ -698,10 +744,33 @@ fn scan_stmt(
             let plan_guard = extract_guard(condition)
                 .filter(|_| sink.plans.contains_key(&stmt.id()))
                 .map(|(g, _)| g.to_string());
+            // Card 43, the re-entry law: the tick at which the
+            // innermost ENCLOSING loop started (0 at top level). The
+            // stack holds every loop's start tick, planned or not.
+            let outer_pushed_at = sink.loop_starts.last().copied().unwrap_or(0);
+            sink.loop_starts.push(env.tick);
             let mut pushed = false;
             if let Some(guard) = plan_guard.as_deref()
                 && let Some((pre_header, nested)) = sink.plans.get(&stmt.id())
             {
+                // The entry fact is exact on EVERY entry or it is None.
+                // The guard's ConstEnv constant counts only if the
+                // literal decl that established it — its epoch; a copy
+                // carries its source's epoch — was scanned after the
+                // innermost enclosing loop started: scan order is
+                // execution order, so such a decl sits inside every
+                // enclosing loop, before this statement, and
+                // re-executes before this loop on every enclosing
+                // iteration. Anything established earlier was scanned
+                // before the innermost enclosing loop began and holds
+                // for the FIRST entry only — the P1/P2 class wrote with
+                // it (the arm at data - 8*|k|; the unwritten cell read
+                // as present-0). The value survives; the re-entry law
+                // is what drops the fact.
+                let entry_const = env
+                    .get(guard)
+                    .filter(|c| c.epoch > outer_pushed_at)
+                    .map(|c| c.value);
                 frames.push(LaneFrame {
                     loop_id: stmt.id(),
                     guard: guard.to_string(),
@@ -710,7 +779,7 @@ fn scan_stmt(
                     guard_assigned: false,
                     guard_shadow: false,
                     shadowed: BTreeSet::new(),
-                    entry_const: env.get(guard),
+                    entry_const,
                     cond_base: cond + 1,
                     step: None,
                     step_broken: false,
@@ -722,6 +791,7 @@ fn scan_stmt(
             scan_block(body, frames, env, sink, cond + 1);
             sink.active_loops.pop();
             sink.loop_depth -= 1;
+            sink.loop_starts.pop();
             if pushed {
                 let frame = frames.pop().expect("pushed implies a frame");
                 let step = if frame.step_broken { None } else { frame.step };
@@ -772,11 +842,27 @@ fn scan_stmt(
                     frame.step_broken || then_frames[i].step_broken || else_frames[i].step_broken;
             }
             restore(frames, &saved);
+            // `*env = saved_env` restores the epochs along with
+            // everything else (Card 43: the block shadow log saves and
+            // restores whole EntryConsts). The merge compares VALUES
+            // to decide invalidation — a branch-local shadow carrying
+            // the same value with a fresher epoch never touched the
+            // outer binding, so the outer fact stands.
             *env = saved_env;
             let names: Vec<String> = env.bindings.keys().cloned().collect();
             for name in names {
-                let t = then_env.bindings.get(&name).copied().flatten();
-                let e = else_env.bindings.get(&name).copied().flatten();
+                let t = then_env
+                    .bindings
+                    .get(&name)
+                    .copied()
+                    .flatten()
+                    .map(|c| c.value);
+                let e = else_env
+                    .bindings
+                    .get(&name)
+                    .copied()
+                    .flatten()
+                    .map(|c| c.value);
                 if t != e || t.is_none() {
                     env.assign(&name);
                 }
@@ -978,6 +1064,7 @@ fn scan_expr(expr: &Expr, sink: &mut LaneSink, frames: &[LaneFrame], cond: u32) 
         Expr::Function { params, body, .. } => {
             let saved_depth = sink.loop_depth;
             let saved_loops = std::mem::take(&mut sink.active_loops);
+            let saved_starts = std::mem::take(&mut sink.loop_starts);
             sink.loop_depth = 0;
             let mut fresh = Vec::new();
             let mut env = ConstEnv::new();
@@ -987,6 +1074,7 @@ fn scan_expr(expr: &Expr, sink: &mut LaneSink, frames: &[LaneFrame], cond: u32) 
             scan_stmts(body, &mut fresh, &mut env, sink, cond);
             sink.loop_depth = saved_depth;
             sink.active_loops = saved_loops;
+            sink.loop_starts = saved_starts;
         }
         Expr::TableCtor { entries, .. } => {
             for (k, v) in entries {
