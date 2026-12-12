@@ -305,11 +305,30 @@ impl<'a> IrLowerer<'a> {
                 let t_reg = ptr_of(t_any)?;
                 let key = self.lower_index_key(key)?;
 
+                // Card 44: the untracked-policy default is the SURFACE's
+                // policy, never a hardcoded Reserve. On --len=reserve
+                // every table is Reserve-policy by construction
+                // (choose_len returns Stamp outright), so Reserve here
+                // is exact. Under --len=run an unknown register's table
+                // must be treated as Run — the checked lane: the
+                // policy map is keyed by the ctor's register, so a
+                // store through any other register (a captured table's
+                // register — P19) read Reserve and let the fast arm's
+                // stamp story run where no stamp exists.
+                let fallback = if self.surface.len_mode() == LenMode::Run {
+                    if self.surface.index_base() == 1 {
+                        LenPolicy::RunBase1
+                    } else {
+                        LenPolicy::RunBase0
+                    }
+                } else {
+                    LenPolicy::Reserve
+                };
                 let target_policy = self
                     .reg_len_policies
                     .get(&t_reg.id)
                     .copied()
-                    .unwrap_or(LenPolicy::Reserve);
+                    .unwrap_or(fallback);
                 let lane = choose_store_lane(self.shape, stmt.id(), target_policy);
                 let displace_keeps = self.shape.displace_keeps.get(&stmt.id());
                 let lane = if displace_keeps.is_some_and(|k| !k.is_empty()) {

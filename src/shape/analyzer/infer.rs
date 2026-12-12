@@ -1526,6 +1526,19 @@ impl Analyzer {
                 .flat_map(|b| b.shape.aliases.iter().copied())
                 .collect();
 
+            // Card 44 (the lead's 12-12 ruling): no local allocation,
+            // no claim. A base whose binding resolves no REAL lattice
+            // site — a parameter — is dropped from the plan: no
+            // reserve, no claim, no seal, no proof; its stores ride
+            // the checked lane on every surface, where set_core keeps
+            // every answer exact and owns every displacement. (Card
+            // 52 re-admits parameter fills under a sound regime, with
+            // the bridge's removed-arm count as its input. Verifier:
+            // an ffi.new mint resolves a real site — measured, the
+            // FFI fill family keeps its lane with no exemption.)
+            if !site_ids.iter().any(|s| !is_root(s) && !is_ghost(s)) {
+                continue;
+            }
             for &site in &site_ids {
                 if !is_root(&site)
                     && !is_ghost(&site)
@@ -1557,6 +1570,17 @@ impl Analyzer {
                     |bind| matches!(bind.shape.ty, Tbl(ref inner) if matches!(**inner, Tbl(_))),
                 )
         };
+        // Card 44: the nested route answers to the same law — a param
+        // base never enters the plan through it either.
+        let has_real_site = |name: &str| {
+            self.walk
+                .scopes
+                .iter()
+                .rev()
+                .filter_map(|s| s.get(name))
+                .flat_map(|b| b.shape.aliases.iter().copied())
+                .any(|s| !is_root(&s) && !is_ghost(&s))
+        };
         let pre_header: Vec<String> = fills
             .iter()
             .filter(|n| visible(n) && dense_here(n))
@@ -1570,7 +1594,7 @@ impl Analyzer {
         nested.extend(
             nested_fills
                 .iter()
-                .filter(|n| visible(n) && tbl_of_tbl(n))
+                .filter(|n| visible(n) && tbl_of_tbl(n) && has_real_site(n))
                 .cloned(),
         );
         if !pre_header.is_empty() || !nested_fills.is_empty() {
